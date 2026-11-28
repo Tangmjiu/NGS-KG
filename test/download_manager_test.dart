@@ -159,6 +159,34 @@ void main() {
     expect(restored.tracks, isEmpty);
   });
 
+  test('音频落盘后进度条状态清空，不必切换歌曲', () async {
+    final root = await Directory.systemTemp.createTemp('watch-download-test-');
+    addTearDown(() => root.delete(recursive: true));
+    final manager = DownloadManagerService(
+      _Music(),
+      documents: () async => root,
+      media: Dio()..httpClientAdapter = _MediaAdapter(),
+    );
+    addTearDown(manager.dispose);
+    final variant = (await manager.variantsFor(
+      _song,
+    )).firstWhere((v) => v.quality == '128');
+    final observed = <double?>[];
+    var notifiedAfterAudio = false;
+    manager.addListener(() {
+      if (manager.tracks.isNotEmpty && !notifiedAfterAudio) {
+        notifiedAfterAudio = true;
+        observed.add(manager.progress);
+      }
+    });
+    await manager.save(_song, variant);
+    expect(notifiedAfterAudio, isTrue, reason: '音频写入后应当通知界面刷新');
+    expect(observed.first, isNull, reason: '进度条应当在音频完成时立刻清掉');
+    expect(manager.isBusy, isFalse);
+    expect(manager.progress, isNull);
+    expect(manager.activeTitle, isNull);
+  });
+
   test('音质文件校验不符时不会加入已下载', () async {
     final root = await Directory.systemTemp.createTemp('watch-download-test-');
     addTearDown(() => root.delete(recursive: true));

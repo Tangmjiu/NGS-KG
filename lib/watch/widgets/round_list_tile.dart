@@ -77,9 +77,15 @@ class _RoundListTileState extends State<RoundListTile> {
               child: Row(
                 children: [
                   if (widget.leading != null) ...[
-                    IconTheme(
-                      data: IconThemeData(color: fgColor, size: 20),
-                      child: widget.leading!,
+                    // 固定图标槽宽度：头像、图标宽度不同时，右侧文字仍从同一条线开始。
+                    SizedBox.square(
+                      dimension: 24,
+                      child: Center(
+                        child: IconTheme(
+                          data: IconThemeData(color: fgColor, size: 20),
+                          child: widget.leading!,
+                        ),
+                      ),
                     ),
                     const SizedBox(width: 10),
                   ],

@@ -266,7 +266,13 @@ class MeHubPage extends StatelessWidget {
             ? '个人信息 · ${auth.membershipBadge ?? '会员状态读取中'}'
             : null,
         leading: auth.isLoggedIn && user?.avatarUrl?.isNotEmpty == true
-            ? WatchCoverArt(imageUrl: user!.avatarUrl, size: 28, round: true)
+            ? ClipOval(
+                child: WatchCoverArt(
+                  imageUrl: user!.avatarUrl,
+                  size: 20,
+                  round: true,
+                ),
+              )
             : const Icon(Icons.person_outline_rounded),
         onTap: () => _open(
           context,

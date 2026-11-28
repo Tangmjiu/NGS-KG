@@ -51,7 +51,8 @@ class DownloadVariant {
         continue;
       }
       final freeListen = row['free_listen'] == true;
-      final needVip = row['need_vip'] == true ||
+      final needVip =
+          row['need_vip'] == true ||
           (int.tryParse('${row['privilege']}') ?? 0) != 0;
       if (needVip && !freeListen && !isVip) continue;
       result.putIfAbsent(quality, () => DownloadVariant(quality, hash, bytes));
@@ -134,6 +135,10 @@ class DownloadManagerService extends ChangeNotifier {
   List<DownloadedTrack> get tracks => _tracks;
   bool get isBusy => _busy;
   double? get progress => _progress;
+
+  /// 音频已落盘、正在补封面和歌词。此时没有进度百分比，
+  /// 界面应把进度条收起来，只说明还在收尾。
+  bool get isAttaching => _busy && _progress == null && _activeTitle != null;
   String? get activeTitle => _activeTitle;
   bool get loading => _loading != null;
   bool get loadFailed => _loadFailed;
@@ -213,8 +218,7 @@ class DownloadManagerService extends ChangeNotifier {
     if (snapshot.hasSuperVip) return true;
     return snapshot.entitlements.any(
       (item) =>
-          item.status == ConceptVipStatus.active &&
-          item.displayName != null,
+          item.status == ConceptVipStatus.active && item.displayName != null,
     );
   }
 
@@ -291,10 +295,7 @@ class DownloadManagerService extends ChangeNotifier {
       }
       final digest = (await md5.bind(audio.openRead()).first).toString();
       if (digest != selected.hash) {
-        Log.w(
-          'download_manager',
-          '音质哈希与文件摘要不一致，按大小校验通过继续',
-        );
+        Log.w('download_manager', '音质哈希与文件摘要不一致，按大小校验通过继续');
       }
       final record = <String, dynamic>{
         'id': song.id,
@@ -324,6 +325,8 @@ class DownloadManagerService extends ChangeNotifier {
       );
       staging = null;
       _tracks = List.unmodifiable([track, ..._tracks]);
+      // 音频已经可用：立刻收掉进度条，封面和歌词在后台补。
+      _progress = null;
       _notify();
       await _attachments(track, token);
       return track;

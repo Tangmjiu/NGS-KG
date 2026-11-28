@@ -80,11 +80,18 @@ class _WatchDownloadManagementScreenState
             const SizedBox(height: 8),
             if (manager.isBusy && manager.activeTitle != null) ...[
               Text(
-                manager.activeTitle == widget.song.name ? '正在下载…' : '正在下载其他歌曲',
+                manager.isAttaching
+                    ? '正在保存封面和歌词'
+                    : manager.activeTitle == widget.song.name
+                    ? '正在下载…'
+                    : '正在下载其他歌曲',
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 6),
-              LinearProgressIndicator(value: manager.progress),
+              // 音频下完就撤掉进度条，避免停在 100% 不动。
+              if (manager.progress != null) ...[
+                const SizedBox(height: 6),
+                LinearProgressIndicator(value: manager.progress),
+              ],
             ],
             if (_message != null)
               Semantics(
