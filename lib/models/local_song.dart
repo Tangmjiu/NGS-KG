@@ -3,13 +3,17 @@ class LocalSong {
   final String? artist;
   final String? album;
   final String filePath;
-  final int? mediaStoreId;  // Android MediaStore _ID from on_audio_query
+  final int? mediaStoreId; // Android MediaStore _ID.
+  /// Optional filesystem path from MediaStore, used for sibling sidecars only.
+  /// Playback must use [filePath], which is a readable content URI on Android.
+  final String? sourcePath;
+  final String? relativePath;
   final int duration;
   final int size;
-  final int? bitrate;    // kbps
+  final int? bitrate; // kbps
   final int? sampleRate; // Hz
-  final String? codec;   // e.g., mp3, flac, wav
-  final String? lyrics;  // raw LRC text from companion .lrc or metadata
+  final String? codec; // e.g., mp3, flac, wav
+  final String? lyrics; // raw LRC text from companion .lrc or metadata
   final String? albumCoverPath; // extracted cover art cache path
 
   const LocalSong({
@@ -18,6 +22,8 @@ class LocalSong {
     this.album,
     required this.filePath,
     this.mediaStoreId,
+    this.sourcePath,
+    this.relativePath,
     this.duration = 0,
     this.size = 0,
     this.bitrate,
@@ -40,7 +46,21 @@ class LocalSong {
 
   /// 已知音频扩展名（小写）
   static const _audioExtensions = {
-    'mp3', 'flac', 'wav', 'aac', 'ogg', 'wma', 'm4a', 'opus',
-    'ape', 'dsd', 'dff', 'aiff', 'alac', 'mka', 'tta', 'amr',
+    'mp3',
+    'flac',
+    'wav',
+    'aac',
+    'ogg',
+    'wma',
+    'm4a',
+    'opus',
+    'ape',
+    'dsd',
+    'dff',
+    'aiff',
+    'alac',
+    'mka',
+    'tta',
+    'amr',
   };
 }

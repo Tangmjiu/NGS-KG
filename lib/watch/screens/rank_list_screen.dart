@@ -13,6 +13,32 @@ import '../widgets/watch_scaffold.dart';
 import '../widgets/watch_scroll_list.dart';
 import '../widgets/watch_song_tile.dart';
 
+const watchRankSongLimit = 100;
+
+Future<List<Song>> loadWatchRankSongs(
+  Future<List<Song>> Function(int page, int pageSize) fetch,
+) async {
+  const pageSize = 30;
+  final songs = <Song>[];
+  final seen = <Object>{};
+  for (var page = 1; page <= 12; page++) {
+    final batch = await fetch(page, pageSize);
+    var added = 0;
+    for (final song in batch) {
+      final key =
+          song.mixSongId ??
+          song.hash?.toLowerCase() ??
+          (song.id == 0 ? (song.name, song.artistDisplay) : song.id);
+      if (!seen.add(key)) continue;
+      songs.add(song);
+      added++;
+      if (songs.length == watchRankSongLimit) return songs;
+    }
+    if (added == 0) break;
+  }
+  return songs;
+}
+
 class WatchRankListScreen extends StatefulWidget {
   const WatchRankListScreen({super.key});
   @override
@@ -143,8 +169,13 @@ class WatchRankSongsScreen extends StatefulWidget {
 class _WatchRankSongsScreenState extends State<WatchRankSongsScreen> {
   late Future<List<Song>> _result;
 
-  Future<List<Song>> _fetch() =>
-      context.read<MusicService>().getRankAudios(widget.rank.id, pageSize: 10);
+  Future<List<Song>> _fetch() {
+    final music = context.read<MusicService>();
+    return loadWatchRankSongs(
+      (page, pageSize) =>
+          music.getRankAudios(widget.rank.id, page: page, pageSize: pageSize),
+    );
+  }
 
   @override
   void initState() {
@@ -158,7 +189,10 @@ class _WatchRankSongsScreenState extends State<WatchRankSongsScreen> {
     return WatchScaffold(
       body: Column(
         children: [
-          WatchCatalogTitle(widget.rank.name, caption: '前 10 首'),
+          WatchCatalogTitle(
+            widget.rank.name,
+            caption: '前 $watchRankSongLimit 首',
+          ),
           Expanded(
             child: FutureBuilder<List<Song>>(
               future: _result,

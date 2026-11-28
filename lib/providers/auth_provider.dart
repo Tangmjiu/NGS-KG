@@ -1,161 +1,284 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
-import '../utils/logger.dart';
 import 'package:path_provider/path_provider.dart';
+
 import '../models/user.dart';
-import '../services/auth_service.dart';
 import '../services/api_client.dart';
-import '../services/device_service.dart';
+import '../services/auth_service.dart';
+import '../services/music_service.dart';
+import '../models/concept_vip.dart';
+import '../utils/logger.dart';
 import 'liked_songs_provider.dart';
 
 class AuthProvider extends ChangeNotifier {
+  AuthProvider(this._authService, {this.likedSongs, this.musicService}) {
+    _expirySubscription = ApiClient.expiredSessions.listen(_sessionExpired);
+    ready = _loadSavedUser();
+  }
+
   final AuthService _authService;
-  final LikedSongsProvider? _likedSongs;
-  final Completer<void> _readyCompleter = Completer<void>();
+  final LikedSongsProvider? likedSongs;
+  final MusicService? musicService;
+  late final StreamSubscription<int> _expirySubscription;
+  late final Future<void> ready;
+  Future<void> _persistenceQueue = Future<void>.value();
 
   User? _user;
   bool _isLoading = false;
-  bool _isLoggingIn = false;
+  bool _disposed = false;
+  int _operation = 0;
+  int? _generation;
+  int? _expirationNotice;
+  ConceptVipSnapshot? _membership;
+  bool _membershipLoading = false;
+  bool _membershipFailed = false;
+  int? _membershipGeneration;
+  String? _errorMessage;
 
   User? get user => _user;
   bool get isLoggedIn => _user != null;
   bool get isLoading => _isLoading;
+  String? get errorMessage => _errorMessage;
+  int? get sessionGeneration => _generation;
+  int? get expirationNotice => _expirationNotice;
 
-  /// 等待 _loadSavedUser() 完成后再执行依赖认证的初始化逻辑
-  Future<void> get ready => _readyCompleter.future;
+  /// 当前账号的会员摘要；尚未加载时为 null。
+  String? get membershipBadge {
+    if (!isLoggedIn) return null;
+    if (_membershipLoading) return '会员状态读取中';
+    final snapshot = conceptVipSnapshot;
+    if (snapshot == null) {
+      return _membershipFailed ? '会员信息暂不可用' : '会员状态读取中';
+    }
+    final active = snapshot.entitlements
+        .where((entitlement) => entitlement.status == ConceptVipStatus.active)
+        .toList(growable: true);
+    final labels = <String>[
+      if (snapshot.hasSuperVip) '超级 VIP',
+      for (final entitlement in active)
+        entitlement.displayName ??
+            '未知会员权益(${entitlement.productType ?? '类型缺失'})',
+    ];
+    if (labels.isNotEmpty) return labels.toSet().join(' · ');
+    if (snapshot.entitlements.any(
+      (entitlement) => entitlement.status == ConceptVipStatus.expired,
+    )) {
+      return '会员已过期';
+    }
+    if (snapshot.entitlements.any(
+      (entitlement) => entitlement.status == ConceptVipStatus.unknown,
+    )) {
+      return '会员状态未知';
+    }
+    return '未开通';
+  }
 
-  AuthProvider(this._authService, {this._likedSongs}) {
-    _loadSavedUser();
+  ConceptVipSnapshot? get conceptVipSnapshot =>
+      _membershipGeneration == _generation ? _membership : null;
+  bool get membershipLoading => _membershipLoading;
+  bool get membershipFailed => _membershipFailed;
+
+  Future<void> refreshMembership() async {
+    final service = musicService;
+    final user = _user;
+    final generation = _generation;
+    if (service == null ||
+        user == null ||
+        generation == null ||
+        _disposed ||
+        _membershipLoading) {
+      return;
+    }
+    _membershipLoading = true;
+    _membershipFailed = false;
+    notifyListeners();
+    try {
+      final snapshot = await service.getConceptVip();
+      if (_disposed || generation != _generation || _user != user) return;
+      _membership = snapshot;
+      _membershipGeneration = generation;
+    } catch (_) {
+      if (_disposed || generation != _generation || _user != user) return;
+      _membershipFailed = true;
+    } finally {
+      if (!_disposed && generation == _generation && _user == user) {
+        _membershipLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  @visibleForTesting
+  Future<void> get persistenceSettled => _persistenceQueue;
+
+  Future<File> _userFile() async {
+    final dir = await getApplicationDocumentsDirectory();
+    return File('${dir.path}/user.json');
   }
 
   Future<void> _loadSavedUser() async {
+    final operation = _operation;
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/user.json');
-      if (await file.exists()) {
-        final data = jsonDecode(await file.readAsString());
-        _user = User.fromJson(data as Map<String, dynamic>);
-        ApiClient.setAuth(_user!.token, _user!.userId?.toString());
+      final file = await _userFile();
+      if (!await file.exists()) return;
+      final user = User.fromJson(
+        jsonDecode(await file.readAsString()) as Map<String, dynamic>,
+      );
+      if (_disposed || operation != _operation || !_hasCredentials(user)) {
+        return;
+      }
+      _applyUser(user);
+      notifyListeners();
+    } catch (e, s) {
+      Log.e('auth_provider', '读取登录状态失败', e, s);
+    }
+  }
+
+  Future<void> _persist(User? user) {
+    // 每次排队写入调用时的快照。失效删除在旧写入之后、新登录写入之前。
+    return _persistenceQueue = _persistenceQueue.then((_) async {
+      try {
+        final file = await _userFile();
+        if (user != null) {
+          await file.writeAsString(jsonEncode(user.toJson()), flush: true);
+        } else if (await file.exists()) {
+          await file.delete();
+        }
+      } catch (e, s) {
+        Log.e('auth_provider', '保存登录状态失败', e, s);
+      }
+    });
+  }
+
+  static bool _hasCredentials(User user) =>
+      user.token?.isNotEmpty == true && (user.userId ?? 0) > 0;
+
+  void _applyUser(User user) {
+    ApiClient.setAuth(user.token, user.userId.toString());
+    _user = user;
+    _generation = ApiClient.authGeneration;
+    _expirationNotice = null;
+    _membership = null;
+    _membershipGeneration = null;
+    _membershipLoading = false;
+    _membershipFailed = false;
+    unawaited(refreshMembership());
+  }
+
+  Future<bool> _login(Future<User?> Function() authenticate) async {
+    if (_isLoading) return false;
+    final operation = ++_operation;
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      final user = await authenticate();
+      if (_disposed || operation != _operation) return false;
+      if (user == null || !_hasCredentials(user)) {
+        _errorMessage = '登录失败，请重试';
+        return false;
+      }
+      _applyUser(user);
+      await _persist(user);
+      return !_disposed && operation == _operation && _user == user;
+    } catch (e) {
+      if (!_disposed && operation == _operation) _errorMessage = e.toString();
+      return false;
+    } finally {
+      if (!_disposed && operation == _operation) {
+        _isLoading = false;
         notifyListeners();
       }
-    } catch (e, s) { Log.e('auth_provider', 'error', e, s); }
-    _readyCompleter.complete();
-  }
-
-  Future<void> _saveUser() async {
-    if (_user == null) return;
-    try {
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/user.json');
-      await file.writeAsString(jsonEncode(_user!.toJson()));
-    } catch (e, s) { Log.e('auth_provider', 'error', e, s); }
-  }
-
-  Future<void> _clearSavedUser() async {
-    try {
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/user.json');
-      if (await file.exists()) {
-        await file.delete();
-      }
-    } catch (e, s) { Log.e('auth_provider', 'error', e, s); }
-  }
-
-  String? _errorMessage;
-  String? get errorMessage => _errorMessage;
-
-  Future<bool> loginWithPassword(String username, String password, {String? captcha}) async {
-    if (_isLoggingIn) return false;
-    _isLoggingIn = true;
-    _isLoading = true;
-    _errorMessage = null;
-    notifyListeners();
-    try {
-      _user = await _authService.loginWithPassword(username, password, captcha: captcha);
-      _isLoading = false;
-      _isLoggingIn = false;
-      notifyListeners();
-      if (_user != null) {
-        await _saveUser();
-        ApiClient.setAuth(_user!.token, _user!.userId?.toString());
-      }
-      return _user != null;
-    } catch (e) {
-      _isLoading = false;
-      _isLoggingIn = false;
-      _errorMessage = e.toString();
-      notifyListeners();
-      return false;
     }
   }
 
-  Future<bool> loginWithPhone(String mobile, String code) async {
-    if (_isLoggingIn) return false;
-    _isLoggingIn = true;
-    _isLoading = true;
-    _errorMessage = null;
-    notifyListeners();
-    try {
-      _user = await _authService.loginWithPhone(mobile, code);
-      _isLoading = false;
-      _isLoggingIn = false;
-      notifyListeners();
-      if (_user != null) {
-        await _saveUser();
-        ApiClient.setAuth(_user!.token, _user!.userId?.toString());
-      }
-      return _user != null;
-    } catch (e) {
-      _isLoading = false;
-      _isLoggingIn = false;
-      _errorMessage = e.toString();
-      notifyListeners();
-      return false;
-    }
-  }
+  Future<bool> loginWithPassword(
+    String username,
+    String password, {
+    String? captcha,
+  }) => _login(
+    () => _authService.loginWithPassword(username, password, captcha: captcha),
+  );
 
-  Future<void> sendCaptcha(String phone) async {
-    await _authService.sendCaptcha(phone);
-  }
+  Future<bool> loginWithPhone(String mobile, String code) =>
+      _login(() => _authService.loginWithPhone(mobile, code));
 
-  Future<Map<String, dynamic>> getQrKey() async {
-    return _authService.getQrKey();
-  }
+  Future<void> sendCaptcha(String phone) => _authService.sendCaptcha(phone);
 
-  Future<Map<String, dynamic>> getQrCreate(String key, {bool qrimg = false}) async {
-    return _authService.getQrCreate(key, qrimg: qrimg);
-  }
+  Future<Map<String, dynamic>> getQrKey() => _authService.getQrKey();
+
+  Future<Map<String, dynamic>> getQrCreate(String key, {bool qrimg = false}) =>
+      _authService.getQrCreate(key, qrimg: qrimg);
 
   Future<int> checkQrStatus(String key) async {
+    final operation = _operation;
     final res = await _authService.checkQrStatus(key);
     final (status, user) = AuthService.parseQrResponse(res);
-    if (user != null) {
-      _user = user;
-      ApiClient.setAuth(_user!.token, _user!.userId?.toString());
-      _saveUser();
-      notifyListeners();
+    if (!_disposed && operation == _operation && user != null) {
+      await loginWithQr(user);
     }
     return status;
   }
 
-  /// Save user from QR scan (called by watch app after successful polling).
   Future<void> loginWithQr(User user) async {
-    _user = user;
-    ApiClient.setAuth(user.token ?? '', user.userId?.toString() ?? '');
-    await _saveUser();
+    if (!_hasCredentials(user)) throw const FormatException('登录凭证不完整');
+    _operation++;
+    _applyUser(user);
     _isLoading = false;
-    _isLoggingIn = false;
+    _errorMessage = null;
+    final persisted = _persist(user);
+    notifyListeners();
+    await persisted;
+  }
+
+  void _sessionExpired(int generation) {
+    if (_disposed || _generation != generation) return;
+    _operation++;
+    _isLoading = false;
+    _user = null;
+    _generation = null;
+    _membership = null;
+    _membershipGeneration = null;
+    _membershipLoading = false;
+    _membershipFailed = false;
+    _errorMessage = null;
+    _expirationNotice = generation;
+    unawaited(_persist(null));
+    likedSongs?.clear();
     notifyListeners();
   }
 
+  bool consumeExpirationNotice(int generation) {
+    if (_expirationNotice != generation || _user != null) return false;
+    _expirationNotice = null;
+    return true;
+  }
+
   void logout() {
+    _operation++;
     _user = null;
+    _generation = null;
+    _membership = null;
+    _membershipGeneration = null;
+    _membershipLoading = false;
+    _membershipFailed = false;
+    _expirationNotice = null;
+    _isLoading = false;
+    _errorMessage = null;
     ApiClient.clearAuth();
-    DeviceService.instance.clear();
-    _likedSongs?.clear();
-    _clearSavedUser();
+    // 账号凭证与设备指纹彼此独立；登出只清账号和依赖账号的数据。
+    unawaited(_persist(null));
+    likedSongs?.clear();
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    unawaited(_expirySubscription.cancel());
+    super.dispose();
   }
 }

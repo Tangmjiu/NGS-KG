@@ -68,7 +68,7 @@ class _WatchSettingsScreenState extends State<WatchSettingsScreen> {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final user = auth.user;
-    final quality = context.watch<AudioSettingsProvider>().wifiQuality;
+    final audio = context.watch<AudioSettingsProvider>();
     final avatar = user?.avatarUrl;
     return WatchFlowPage(
       title: '设置',
@@ -103,9 +103,15 @@ class _WatchSettingsScreenState extends State<WatchSettingsScreen> {
           ),
         RoundListTile(
           title: 'Wi-Fi 音质',
-          subtitle: Quality.label(quality),
+          subtitle: Quality.label(audio.wifiQuality),
           leading: const Icon(Icons.graphic_eq_rounded),
           onTap: () => _open(const WatchWifiQualityScreen()),
+        ),
+        RoundListTile(
+          title: '蜂窝网络音质',
+          subtitle: Quality.label(audio.cellularQuality),
+          leading: const Icon(Icons.network_cell_rounded),
+          onTap: () => _open(const WatchCellularQualityScreen()),
         ),
         RoundListTile(
           title: '音频输出',
@@ -179,22 +185,53 @@ class WatchWifiQualityScreen extends StatelessWidget {
   const WatchWifiQualityScreen({super.key});
 
   @override
+  Widget build(BuildContext context) => _QualitySettingsPage(
+    title: 'Wi-Fi 音质',
+    current: (settings) => settings.wifiQuality,
+    save: (settings, quality) => settings.setWifiQuality(quality),
+  );
+}
+
+class WatchCellularQualityScreen extends StatelessWidget {
+  const WatchCellularQualityScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) => _QualitySettingsPage(
+    title: '蜂窝网络音质',
+    current: (settings) => settings.cellularQuality,
+    save: (settings, quality) => settings.setCellularQuality(quality),
+  );
+}
+
+class _QualitySettingsPage extends StatelessWidget {
+  const _QualitySettingsPage({
+    required this.title,
+    required this.current,
+    required this.save,
+  });
+
+  final String title;
+  final String Function(AudioSettingsProvider) current;
+  final Future<void> Function(AudioSettingsProvider, String) save;
+
+  @override
   Widget build(BuildContext context) {
     final settings = context.watch<AudioSettingsProvider>();
+    final selected = current(settings);
     return WatchFlowPage(
-      title: 'Wi-Fi 音质',
+      title: title,
       children: [
         for (final level in Quality.levels)
           RoundListTile(
             title: Quality.label(level),
-            selected: level == settings.wifiQuality,
-            trailing: level == settings.wifiQuality
+            selected: level == selected,
+            trailing: level == selected
                 ? const Icon(Icons.check_rounded)
                 : null,
             onTap: () async {
               if (ModalRoute.of(context)?.isCurrent != true) return;
               Navigator.pop(context);
-              await settings.setWifiQuality(level);
+              await save(settings, level);
             },
           ),
       ],

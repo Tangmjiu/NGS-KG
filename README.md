@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-1.5.9--preview--watch-blue?style=flat-square" alt="v1.5.9-preview-watch">
+  <img src="https://img.shields.io/badge/Version-1.6.0--preview--watch-blue?style=flat-square" alt="v1.6.0-preview-watch">
   <img src="https://img.shields.io/badge/Nightcord-v2.0.0-purple?style=flat-square" alt="Nightcord v2.0.0">
 </p>
 

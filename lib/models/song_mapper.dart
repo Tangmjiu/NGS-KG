@@ -13,7 +13,10 @@ class SongMapper {
       final fileHash = json['FileHash'] as String?;
       return Song(
         id: tryInt(json['Audioid'] ?? json['id']),
-        name: (json['OriSongName'] ?? json['SongName'] ?? json['name'] ?? '') as String,
+        mixSongId: readMixSongId(json),
+        name:
+            (json['OriSongName'] ?? json['SongName'] ?? json['name'] ?? '')
+                as String,
         artists: [(json['SingerName'] ?? '') as String],
         albumName: json['AlbumName'] as String?,
         albumCoverUrl: cover,
@@ -57,7 +60,8 @@ class SongMapper {
       final parts = rawName.split(' - ');
 
       // ── 封面：优先扁平字段，回退到 album_info / trans_param ──
-      var cover = json['cover'] as String? ??
+      var cover =
+          json['cover'] as String? ??
           json['album_cover'] as String? ??
           json['imgUrl'] as String? ??
           json['album_logo'] as String?;
@@ -80,7 +84,8 @@ class SongMapper {
       // 扁平 hash 不存在时从 audio_info 取
       if (hash == null || hash.isEmpty) {
         final audioInfo = json['audio_info'] as Map<String, dynamic>?;
-        hash = audioInfo?['hash'] as String? ?? audioInfo?['hash_128'] as String?;
+        hash =
+            audioInfo?['hash'] as String? ?? audioInfo?['hash_128'] as String?;
       }
       if (hash != null && hash.isNotEmpty) q['128'] = hash;
 
@@ -109,9 +114,13 @@ class SongMapper {
               final level = g['level'];
               final gh = g['hash'] as String?;
               if (gh != null && gh.isNotEmpty) {
-                if (level == 4) { q['320'] = gh; }
-                else if (level == 5) { q['flac'] = gh; }
-                else if (!q.containsKey('128')) { q['128'] = gh; }
+                if (level == 4) {
+                  q['320'] = gh;
+                } else if (level == 5) {
+                  q['flac'] = gh;
+                } else if (!q.containsKey('128')) {
+                  q['128'] = gh;
+                }
               }
             }
           }
@@ -123,12 +132,13 @@ class SongMapper {
       if (parts.length > 1) {
         artist = parts[0];
       } else {
-        artist = json['singername'] as String?
-            ?? json['artist'] as String?
-            ?? json['author'] as String?
-            ?? json['singer'] as String?
-            ?? nestedArtist
-            ?? '';
+        artist =
+            json['singername'] as String? ??
+            json['artist'] as String? ??
+            json['author'] as String? ??
+            json['singer'] as String? ??
+            nestedArtist ??
+            '';
       }
 
       // ── 时长：优先扁平 timelen，回退到 audio_info.duration_128 ──
@@ -151,6 +161,8 @@ class SongMapper {
 
       return Song(
         id: tryInt(json['audio_id'] ?? base?['audio_id'] ?? json['id']),
+        mixSongId:
+            readMixSongId(json) ?? (base == null ? null : readMixSongId(base)),
         name: parts.length > 1 ? parts.sublist(1).join(' - ') : rawName,
         artists: [artist],
         albumCoverUrl: cover,
@@ -184,7 +196,10 @@ class SongMapper {
       final audioInfo = json['audio_info'];
       if (audioInfo is Map) {
         final v128 = audioInfo['hash_128'] as String?;
-        if (v128 != null && v128.isNotEmpty) { q['128'] = v128; hash = v128; }
+        if (v128 != null && v128.isNotEmpty) {
+          q['128'] = v128;
+          hash = v128;
+        }
         final v320 = audioInfo['hash_320'] as String?;
         if (v320 != null && v320.isNotEmpty) q['320'] = v320;
         final vFlac = audioInfo['hash_flac'] as String?;
@@ -198,6 +213,7 @@ class SongMapper {
       }
       return Song(
         id: tryInt(json['audio_id'] ?? json['album_audio_id'] ?? 0),
+        mixSongId: readMixSongId(json),
         name: parts.length > 1 ? parts.sublist(1).join(' - ') : rawName,
         artists: [json['author_name'] as String? ?? ''],
         albumCoverUrl: cover,
@@ -224,7 +240,8 @@ class SongMapper {
   static Song? fromFmJson(Map<String, dynamic> json) {
     try {
       // ── 名称 ──
-      final rawName = (json['songname'] ?? json['ori_audio_name'] ?? '') as String;
+      final rawName =
+          (json['songname'] ?? json['ori_audio_name'] ?? '') as String;
       var parts = rawName.split(' - ');
       if (parts.length == 1 && rawName.contains('、')) {
         parts = ['', rawName];
@@ -236,8 +253,7 @@ class SongMapper {
           : (json['author_name'] as String? ?? '');
 
       // ── 封面 ──
-      var cover = json['cover'] as String? ??
-          json['imgUrl'] as String?;
+      var cover = json['cover'] as String? ?? json['imgUrl'] as String?;
       if (cover == null || cover.isEmpty) {
         final transParam = json['trans_param'] as Map<String, dynamic>?;
         cover = transParam?['union_cover'] as String?;
@@ -290,7 +306,9 @@ class SongMapper {
       }
 
       // ── ID ──
-      final id = safeInt(json['mixsongid']) ??
+      final mixSongId = readMixSongId(json);
+      final id =
+          mixSongId ??
           safeInt(json['songid']) ??
           safeInt(json['audio_id']) ??
           safeInt(json['id']) ??
@@ -309,6 +327,7 @@ class SongMapper {
 
       return Song(
         id: id,
+        mixSongId: mixSongId,
         name: parts.length > 1 ? parts.sublist(1).join(' - ') : rawName,
         artists: [artist],
         albumName: json['album_name'] as String?,
@@ -317,7 +336,6 @@ class SongMapper {
         hash: hash,
         qualities: q.isNotEmpty ? q : null,
         albumId: safeInt(json['album_id']) ?? 0,
-        mixSongId: safeInt(json['mixsongid']),
         artistId: artistId,
         fileId: safeInt(json['scid']),
         recDesc: recInfo?['rec_desc'] as String?,
@@ -331,6 +349,28 @@ class SongMapper {
       Log.e('song_mapper', 'fromFmJson error', e, s);
       return null;
     }
+  }
+
+  /// 只接受接口明确标注的 MixSongID（专辑音频 ID）。
+  static int? readMixSongId(Map<String, dynamic> json) {
+    for (final field in const [
+      'MixSongID',
+      'mixsongid',
+      'album_audio_id',
+      'mixSongId',
+      'mix_song_id',
+    ]) {
+      final id = switch (json[field]) {
+        final int value => value,
+        final String value => int.tryParse(value.trim()),
+        final double value
+            when value.isFinite && value == value.truncateToDouble() =>
+          value.toInt(),
+        _ => null,
+      };
+      if (id != null && id > 0) return id;
+    }
+    return null;
   }
 
   /// 音质 hash 字段映射表

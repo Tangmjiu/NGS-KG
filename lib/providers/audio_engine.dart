@@ -1,62 +1,42 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
-import 'package:provider/provider.dart';
-import '../utils/logger.dart';
-import '../utils/error_dialog.dart';
-import 'package:just_audio/just_audio.dart';
+
 import 'package:audio_session/audio_session.dart';
-import '../models/song.dart';
+import 'package:flutter/foundation.dart';
+import 'package:just_audio/just_audio.dart';
+
 import '../constants/quality.dart';
-import '../services/music_service.dart';
+import '../models/song.dart';
 import '../services/api_exception.dart';
 import '../services/audio_cache_service.dart';
-import '../utils/navigation.dart' as app;
-import '../providers/auth_provider.dart';
-import '../utils/login_required_dialog.dart';
+import '../services/music_service.dart';
+import '../utils/logger.dart';
 
 class AudioEngine {
   final MusicService _musicService;
-  final AudioPlayer _player = AudioPlayer();
+  final AudioPlayer _player;
 
-  int _playAttempts = 0;
   int _playRequestVersion = 0;
   DateTime? _lastUrlFetchTime;
-
-  static const int _maxRetries = 2;
+  Future<void> _stopping = Future.value();
+  bool _sourceLoaded = false;
+  bool _hasActivePlayback = false;
   static const _urlStaleDuration = Duration(minutes: 10);
   int qualityLevel = 0;
-  bool uploadHistory = true;
-  int crossfadeMs = 0; // 0 = off, >0 = fade-in duration
+  int crossfadeMs = 0;
   double _speed = 1.0;
   double get speed => _speed;
 
-  /// 最终解析出的音质 key（MoeKoeMusic 风格：记录实际可用的最高级别）
   final ValueNotifier<String?> resolvedQualityNotifier = ValueNotifier(null);
-
-  /// 当前歌曲可用编码音质选项（来自 privilege 预查）
   List<QualityOption> _currentQualityOptions = [];
-
-  /// 当前歌曲可用音效选项（来自 privilege 预查）
   List<QualityOption> _currentEffectOptions = [];
-
-  /// Privilege 缓存（hash → PrivilegeInfo），避免重复请求
   final Map<String, PrivilegeInfo> _privilegeCache = {};
 
-  /// 清除指定歌曲的 privilege 缓存
-  void invalidatePrivilege(String? hash) {
-    if (hash != null && hash.isNotEmpty) {
-      _privilegeCache.remove(hash);
-    }
-  }
-
-  /// 清除所有 privilege 缓存
-  void clearPrivilegeCache() => _privilegeCache.clear();
-
-  StreamSubscription? _positionSub;
-  StreamSubscription? _durationSub;
-  StreamSubscription? _processingStateSub;
-  StreamSubscription? _playbackSub;
-  bool _hasActivePlayback = false;
+  late final StreamSubscription<Duration> _positionSub;
+  late final StreamSubscription<Duration?> _durationSub;
+  late final StreamSubscription<ProcessingState> _processingStateSub;
+  late final StreamSubscription<bool> _playingSub;
+  late final StreamSubscription<PlaybackEvent> _playbackSub;
+  Timer? _fadeTimer;
 
   final ValueNotifier<Duration> position = ValueNotifier(Duration.zero);
   final ValueNotifier<Duration> duration = ValueNotifier(Duration.zero);
@@ -66,603 +46,404 @@ class AudioEngine {
   final ValueNotifier<bool> isCompleting = ValueNotifier(false);
 
   VoidCallback? onComplete;
-  VoidCallback? onReady;
 
-  AudioEngine(this._musicService) {
-    _initSession();
-    _positionSub = _player.positionStream.listen((p) {
-      position.value = p;
-    });
+  AudioEngine(this._musicService, {AudioPlayer? player})
+    : _player = player ?? AudioPlayer() {
+    unawaited(_initSession());
+    _positionSub = _player.positionStream.listen((p) => position.value = p);
     _durationSub = _player.durationStream.listen((d) {
       if (d != null) duration.value = d;
     });
+    _playingSub = _player.playingStream.listen((playing) {
+      isPlaying.value = playing;
+    });
     _processingStateSub = _player.processingStateStream.listen((state) {
-      if (state == ProcessingState.completed) {
+      if (state == ProcessingState.completed && _hasActivePlayback) {
         if (!isCompleting.value) {
           isCompleting.value = true;
           onComplete?.call();
         }
-      } else if (state == ProcessingState.ready) {
+      } else if (state == ProcessingState.ready && _sourceLoaded) {
         isCompleting.value = false;
-        onReady?.call();
-        // 淡入效果：从 0 逐渐升到 1.0
-        if (crossfadeMs > 0) {
-          _startFadeIn();
-        }
-      } else if (state == ProcessingState.idle) {
-        if (_hasActivePlayback) {
-          _hasActivePlayback = false;
-          isLoading.value = false;
-          error.value = '播放出错，请重试';
-          _tryShowLoginIfUnauth();
-        }
       }
     });
-    _playbackSub = _player.playbackEventStream.listen((event) {
-      isPlaying.value = _player.playing;
-    });
+    _playbackSub = _player.playbackEventStream.listen(
+      (_) {},
+      onError: (Object e) {
+        // setUrl/setFilePath 的错误由当前候选处理。这里只处理播放期间的错误。
+        if (_hasActivePlayback) _onPlayError(_playRequestVersion, e);
+      },
+    );
   }
 
-  void _initSession() {
-    AudioSession.instance
-        .then(
-          (session) => session.configure(
-            const AudioSessionConfiguration(
-              androidAudioFocusGainType: AndroidAudioFocusGainType.gain,
-              androidWillPauseWhenDucked: true,
-            ),
-          ),
-        )
-        .catchError((e) {
-          Log.e('audio_engine', 'AudioSession init failed', e);
-        });
-  }
-
-  int get requestVersion => _playRequestVersion;
-
-  double get progress {
-    final d = duration.value.inMilliseconds;
-    return d > 0 ? position.value.inMilliseconds / d : 0.0;
+  Future<void> _initSession() async {
+    try {
+      final session = await AudioSession.instance;
+      await session.configure(
+        const AudioSessionConfiguration(
+          androidAudioFocusGainType: AndroidAudioFocusGainType.gain,
+          androidWillPauseWhenDucked: true,
+        ),
+      );
+    } catch (e) {
+      Log.w('audio_engine', 'audio session init failed (${e.runtimeType})');
+    }
   }
 
   int get currentVersion => _playRequestVersion;
-  bool get isPlaying_ => _player.playing;
-
-  /// 最后一次播放成功解析到的音质 key（供 Provider 读取）
+  bool get hasLoadedSource => _sourceLoaded;
   String? get resolvedQuality => resolvedQualityNotifier.value;
-
-  /// 当前歌曲的可用编码音质选项列表
   List<QualityOption> get currentQualityOptions =>
       List.unmodifiable(_currentQualityOptions);
-
-  /// 当前歌曲的可用音效选项列表（来自 privilege）
   List<QualityOption> get currentEffectOptions =>
       List.unmodifiable(_currentEffectOptions);
 
-  /// 获取当前音质 key（用于 refresh 等场景）
-  String _currentQualityKey() {
-    const keys = Song.qualityKeys;
-    return keys[qualityLevel % keys.length];
-  }
-
-  /// ─── 核心：构建候选音质列表 ───
-  ///
-  /// 1. 优先使用 /privilege/lite 获取歌曲可用音质变体（含独立 hash）
-  /// 2. 回退到根据 qualityLevel 构建降级链（使用歌曲原始 hash）
-  Future<List<_Candidate>> _buildCandidates(
-    Song song,
-    String preferredQuality,
-  ) async {
+  Future<PrivilegeInfo?> _getPrivilege(Song song, int version) async {
     final hash = song.hash;
-
-    // 本地歌曲不需要特权查询
-    if (song.isLocal && hash == null) {
-      return const [_Candidate(quality: '128', hash: '', label: '标准')];
+    if (hash == null || hash.isEmpty || version != _playRequestVersion) {
+      return null;
     }
-
-    // 尝试从 privilege 获取
-    if (hash != null && hash.isNotEmpty) {
-      try {
-        PrivilegeInfo? info = _privilegeCache[hash];
-        if (info == null) {
-          final res = await _musicService.getPrivilegeLite(hash);
-          info = PrivilegeInfo.fromJson(res);
-          if (info.options.isNotEmpty) {
-            _privilegeCache[hash] = info;
-          }
-        }
+    try {
+      var info = _privilegeCache[hash];
+      if (info == null) {
+        final response = await _musicService.getPrivilegeLite(hash);
+        if (version != _playRequestVersion) return null;
+        info = PrivilegeInfo.fromJson(response);
         if (info.options.isNotEmpty || info.effectOptions.isNotEmpty) {
-          _currentQualityOptions = info.options;
-          _currentEffectOptions = info.effectOptions;
-          final candidates = info.candidates(
-            preferredQuality,
-            fallbackHash: hash,
-          );
-          return candidates
-              .map(
-                (opt) => _Candidate(
-                  quality: opt.value,
-                  hash: opt.hash,
-                  label: opt.label,
-                ),
-              )
-              .toList();
+          _privilegeCache[hash] = info;
         }
-      } catch (e, s) {
-        Log.w(
-          'audio_engine',
-          'privilege query failed, fallback to chain',
-          e,
-          s,
-        );
       }
+      _currentQualityOptions = info.options;
+      _currentEffectOptions = info.effectOptions;
+      return info;
+    } on NeedLoginException {
+      rethrow;
+    } catch (e) {
+      Log.w('audio_engine', 'privilege unavailable (${e.runtimeType})');
+      return null;
     }
-
-    // 回退：基于 qualityLevel 的降级链，使用歌曲原始 hash
-    // privilege 失败时清空选项列表，让 UI 按全量 levels 回退显示
-    _currentQualityOptions = [];
-    _currentEffectOptions = [];
-    final chain = Quality.fallbackChain(preferredQuality);
-    return chain
-        .map(
-          (q) =>
-              _Candidate(quality: q, hash: hash ?? '', label: Quality.label(q)),
-        )
-        .toList();
   }
 
-  /// ─── 核心播放方法 ───
-  Future<void> play(
+  /// 等待音源可播，然后发出播放命令。just_audio 的 play Future 会等到
+  /// 暂停、停止或播完，不能用它判断启动完成。
+  Future<bool> play(
     Song song, {
     int? version,
     String effectKey = 'none',
+    Duration? initialPosition,
   }) async {
-    version ??= _playRequestVersion;
-    if (version != _playRequestVersion) {
-      isLoading.value = false;
-      return;
-    }
-    if (_playAttempts > _maxRetries) {
-      isLoading.value = false;
-      error.value = '播放失败: 已重试 $_maxRetries 次';
-      _tryShowLoginIfUnauth();
-      return;
-    }
+    final request = version ?? _playRequestVersion;
+    if (request != _playRequestVersion) return false;
+    final timer = Stopwatch()..start();
+    _sourceLoaded = false;
+    final quality = Song.qualityKeys[qualityLevel % Song.qualityKeys.length];
     try {
-      // Direct filePath URL (cloud disk, local, etc.)
-      if (song.filePath != null && song.filePath!.isNotEmpty) {
-        final fp = song.filePath!;
-        if (fp.startsWith('http') || fp.startsWith('https')) {
-          await _player.setUrl(fp);
-          if (version != _playRequestVersion) {
-            isLoading.value = false;
-            return;
-          }
-          _lastUrlFetchTime = DateTime.now();
-          await _player.play();
-          _hasActivePlayback = true;
+      await _stopping;
+      if (request != _playRequestVersion) return false;
+      final path = song.filePath;
+      if (path != null && path.isNotEmpty) {
+        final scheme = Uri.tryParse(path)?.scheme;
+        const uriSchemes = {'http', 'https', 'file', 'content'};
+        if (uriSchemes.contains(scheme)) {
+          await _player.setUrl(path, initialPosition: initialPosition);
         } else {
-          // 本地文件：尝试 setFilePath，若失败则用 file:// URI + setUrl 重试
-          try {
-            await _player.setFilePath(fp);
-          } catch (_) {
-            final fileUri = Uri.file(fp).toString();
-            await _player.setUrl(fileUri);
-          }
-          if (version != _playRequestVersion) {
-            isLoading.value = false;
-            return;
-          }
-          _lastUrlFetchTime = DateTime.now();
-          await _player.play();
-          _hasActivePlayback = true;
+          await _player.setFilePath(path, initialPosition: initialPosition);
         }
-        isLoading.value = false;
-        return;
-      }
-
-      // 在线歌曲：优先尝试音效 → 特权查询 → 候选链 → 逐个尝试
-      bool played = false;
-
-      // 有效果选中时，先尝试效果 URL（需先加载 privilege）
-      if (effectKey != 'none') {
-        await _buildCandidates(song, _currentQualityKey());
-        final effectOpts = _currentEffectOptions;
-        if (effectOpts.isNotEmpty) {
-          final matched = effectOpts.where((o) => o.value == effectKey);
-          if (matched.isNotEmpty) {
-            final opt = matched.first;
-            try {
-              final songUrl = await _musicService.getSongUrl(
-                song.id,
-                hash: opt.hash.isNotEmpty ? opt.hash : song.hash,
-                quality: opt.value,
-              );
-              if (version != _playRequestVersion) {
-                isLoading.value = false;
-                return;
-              }
-              if (!songUrl.isVideo && songUrl.url.isNotEmpty) {
-                await _playWithCache(
-                  songUrl.url,
-                  opt.hash.isNotEmpty ? opt.hash : song.hash,
-                );
-                if (version != _playRequestVersion) {
-                  isLoading.value = false;
-                  return;
-                }
-                _lastUrlFetchTime = DateTime.now();
-                await _player.play();
-                _hasActivePlayback = true;
-                played = true;
-                resolvedQualityNotifier.value = opt.value;
-                Log.i(
-                  'audio_engine',
-                  'effect resolved: ${opt.value} (${opt.label})',
-                );
-              }
-            } catch (_) {
-              // 效果失败，降级到编码音质
-            }
-          }
-        }
-      }
-
-      // 编码音质候选链
-      if (!played) {
-        final preferred = _currentQualityKey();
-        final candidates = await _buildCandidates(song, preferred);
-        for (final c in candidates) {
-          if (version != _playRequestVersion) {
-            isLoading.value = false;
-            return;
-          }
-          if (c.hash.isEmpty && c.quality == '128') continue; // 无 hash 跳过
-
-          try {
-            final songUrl = await _musicService.getSongUrl(
-              song.id,
-              hash: c.hash.isNotEmpty ? c.hash : song.hash,
-              quality: c.quality,
-            );
-            if (version != _playRequestVersion) {
-              isLoading.value = false;
-              return;
-            }
-
-            // 跳过 mp4 格式（Kugou 对部分 VIP 歌曲返回视频而非音频）
-            if (songUrl.isVideo) {
-              Log.w('audio_engine', 'skip mp4 quality=${c.quality}');
-              continue;
-            }
-
-            if (songUrl.url.isNotEmpty) {
-              await _playWithCache(
-                songUrl.url,
-                c.hash.isNotEmpty ? c.hash : song.hash,
-              );
-              if (version != _playRequestVersion) {
-                isLoading.value = false;
-                return;
-              }
-              _lastUrlFetchTime = DateTime.now();
-
-              await _player.play();
-              _hasActivePlayback = true;
-              played = true;
-
-              // ✅ 记录最终解析到的音质
-              resolvedQualityNotifier.value = c.quality;
-              Log.i(
-                'audio_engine',
-                'resolved quality: ${c.quality} (${c.label})',
-              );
-              break;
-            }
-          } catch (e) {
-            // 特殊异常直接抛出让外层 catch 处理
-            if (e is NoCopyrightException || e is NeedLoginException) rethrow;
-            Log.w('audio_engine', 'candidate quality=${c.quality} failed: $e');
-            // 继续尝试下一个候选
-          }
-        } // end for
-      } // end if (!played) quality candidates
-
-      if (!played) {
-        // 所有候选都失败，重试
-        _playAttempts++;
-        await play(song, version: version);
-        return;
-      }
-    } catch (e, s) {
-      _playAttempts++;
-      isLoading.value = false;
-      Log.w('audio_engine', 'play error (attempt $_playAttempts)', e, s);
-
-      // 未登录 → 只弹登录弹窗，不显示错误
-      if (_tryShowLoginIfUnauth()) return;
-
-      // 已登录 → 显示具体错误
-      if (e is NoCopyrightException) {
-        error.value = '播放失败: $e';
-        showErrorDialog(title: '播放失败', errorCode: 'API 3', message: '$e');
-        return;
-      }
-      if (e is NeedLoginException) {
-        error.value = '播放失败: $e';
-        showErrorDialog(
-          title: '登录失效',
-          errorCode: 'API 20010',
-          message: '播放需要重新登录',
-        );
-        return;
-      }
-      if (_playAttempts <= _maxRetries) {
-        await play(song, version: version);
-        return;
-      }
-      error.value = '播放失败: $e';
-      Log.e('audio_engine', '', e, s);
-      return;
-    }
-    isLoading.value = false;
-  }
-
-  Future<void> togglePlayPause(Song? currentSong) async {
-    if (currentSong == null) return;
-    if (_player.playing) {
-      await _player.pause();
-    } else {
-      if (position.value == Duration.zero || position.value >= duration.value) {
-        error.value = null;
-        isLoading.value = true;
-        _playRequestVersion++;
-        _playAttempts = 0;
-        await play(currentSong);
+        if (request != _playRequestVersion) return false;
+        _sourceLoaded = true;
+        _lastUrlFetchTime = null;
+        resolvedQualityNotifier.value = song.qualities?.keys.firstOrNull;
       } else {
-        final lastFetch = _lastUrlFetchTime;
-        final isStale =
-            lastFetch != null &&
-            DateTime.now().difference(lastFetch) > _urlStaleDuration;
-        if (isStale && !currentSong.isLocal) {
-          await _refreshUrlAndPlay(currentSong);
-        } else {
-          await _player.play();
+        final loaded = await _loadOnline(
+          song,
+          quality,
+          effectKey,
+          request,
+          initialPosition: initialPosition,
+        );
+        if (!loaded || request != _playRequestVersion) return false;
+      }
+      _startPlayback(request, fadeIn: true);
+      Log.i(
+        'audio_engine',
+        'source ready request=$request quality=${resolvedQuality ?? 'direct'} '
+            'elapsedMs=${timer.elapsedMilliseconds}',
+      );
+      return true;
+    } catch (e) {
+      if (request != _playRequestVersion) return false;
+      Log.w(
+        'audio_engine',
+        'startup failed request=$request (${e.runtimeType})',
+      );
+      error.value = switch (e) {
+        NeedLoginException() => '播放需要重新登录',
+        NoCopyrightException() => '该歌曲暂无播放版权',
+        _ => '播放失败，请重试',
+      };
+      return false;
+    } finally {
+      if (request == _playRequestVersion) isLoading.value = false;
+    }
+  }
+
+  Future<bool> _loadOnline(
+    Song song,
+    String quality,
+    String effectKey,
+    int version, {
+    Duration? initialPosition,
+  }) async {
+    final tried = <(String, String?)>{};
+    bool copyrightBlocked = false;
+
+    Future<bool> attempt(
+      String key,
+      String? hash, {
+      bool exactHash = false,
+    }) async {
+      if (version != _playRequestVersion || !tried.add((key, hash))) {
+        return false;
+      }
+      // 只信任明确属于本档的旧缓存。歌曲通用 hash 上的旧缓存可能是另一档。
+      if (exactHash && hash != null) {
+        try {
+          final cached = await AudioCacheService.instance.getCachedPath(hash);
+          if (version != _playRequestVersion) return false;
+          if (cached != null) {
+            await _player.setFilePath(cached, initialPosition: initialPosition);
+            if (version != _playRequestVersion) return false;
+            _markLoaded(key, remote: false);
+            Log.i(
+              'audio_engine',
+              'legacy cache hit request=$version quality=$key',
+            );
+            return true;
+          }
+        } catch (_) {
+          if (version != _playRequestVersion) return false;
+          Log.w('audio_engine', 'legacy cache unreadable request=$version');
         }
       }
+      try {
+        final songUrl = await _musicService.getSongUrl(
+          song.id,
+          hash: hash,
+          quality: key,
+        );
+        if (version != _playRequestVersion) return false;
+        if (songUrl.isVideo || songUrl.url.isEmpty) {
+          Log.d('audio_engine', 'no audio request=$version quality=$key');
+          return false;
+        }
+        // 仅由播放器获取流，不启动相同 CDN 地址的完整下载。
+        await _player.setUrl(songUrl.url, initialPosition: initialPosition);
+        if (version != _playRequestVersion) return false;
+        _markLoaded(key, remote: true);
+        return true;
+      } on NeedLoginException {
+        rethrow;
+      } on NoCopyrightException {
+        copyrightBlocked = true;
+        return false;
+      } catch (e) {
+        if (version == _playRequestVersion) {
+          Log.w(
+            'audio_engine',
+            'candidate failed request=$version quality=$key (${e.runtimeType})',
+          );
+        }
+        return false;
+      }
     }
+
+    PrivilegeInfo? info = _privilegeCache[song.hash];
+    if (effectKey != 'none') {
+      info ??= await _getPrivilege(song, version);
+      final effect = info?.effectOptions
+          .where((o) => o.value == effectKey)
+          .firstOrNull;
+      if (effect != null &&
+          await attempt(effect.value, effect.hash, exactHash: true)) {
+        return true;
+      }
+    }
+    if (version != _playRequestVersion) return false;
+    final knownHashes = song.qualities ?? const <String, String>{};
+    final cachedHashes = info?.toQualityHashMap();
+    final base = song.hash;
+    final baseHash = base != null && base.isNotEmpty ? base : null;
+    final preferredHash =
+        cachedHashes?[quality] ?? knownHashes[quality] ?? baseHash;
+    if (await attempt(
+      quality,
+      preferredHash,
+      exactHash: preferredHash != baseHash,
+    )) {
+      return true;
+    }
+
+    // 冷启动先请求首选音质。首选不可用时再加载特权信息，然后逐档降级。
+    if (effectKey == 'none') info ??= await _getPrivilege(song, version);
+    if (version != _playRequestVersion) return false;
+    final variants = info?.toQualityHashMap();
+    for (final key in Quality.fallbackChain(quality)) {
+      if (version != _playRequestVersion) return false;
+      final hash = variants?[key] ?? knownHashes[key] ?? baseHash;
+      if (await attempt(key, hash, exactHash: hash != baseHash)) return true;
+    }
+    if (version != _playRequestVersion) return false;
+    if (copyrightBlocked) throw const NoCopyrightException();
+    throw StateError('no playable audio candidate');
   }
 
-  Future<void> _refreshUrlAndPlay(Song song) async {
-    try {
-      final quality = _currentQualityKey();
+  void _markLoaded(String quality, {required bool remote}) {
+    _sourceLoaded = true;
+    _lastUrlFetchTime = remote ? DateTime.now() : null;
+    resolvedQualityNotifier.value = quality;
+  }
+
+  void _startPlayback(int version, {bool fadeIn = false}) {
+    if (version != _playRequestVersion || !_sourceLoaded) return;
+    _hasActivePlayback = true;
+    if (fadeIn && crossfadeMs > 0) _startFadeIn();
+    unawaited(
+      _player.play().catchError((Object e) => _onPlayError(version, e)),
+    );
+  }
+
+  void _onPlayError(int version, Object e) {
+    if (version != _playRequestVersion || !_hasActivePlayback) return;
+    _hasActivePlayback = false;
+    _sourceLoaded = false;
+    isLoading.value = false;
+    error.value = '播放出错，请重试';
+    Log.w(
+      'audio_engine',
+      'playback failed request=$version (${e.runtimeType})',
+    );
+    unawaited(_player.pause().catchError((Object _) {}));
+  }
+
+  Future<void> resume(Song song, {String effectKey = 'none'}) async {
+    final lastFetch = _lastUrlFetchTime;
+    if (lastFetch != null &&
+        DateTime.now().difference(lastFetch) > _urlStaleDuration) {
       final pos = position.value;
-      final songUrl = await _musicService.getSongUrl(
-        song.id,
-        hash: song.hash,
-        quality: quality,
-      );
-      if (songUrl.url.isEmpty) return;
-      _lastUrlFetchTime = DateTime.now();
-      await _playWithCache(songUrl.url, song.hash);
-      await _player.seek(pos);
-      await _player.play();
-      isLoading.value = false;
-    } catch (e, s) {
-      Log.e('audio_engine', 'refresh URL error', e, s);
-      error.value = '刷新播放地址失败';
+      resetForNewSong();
+      // 刷新当前音源时沿用原播放档位，不重新探测网络或应用新设置。
+      await play(song, effectKey: effectKey, initialPosition: pos);
+    } else {
+      _startPlayback(_playRequestVersion);
     }
   }
 
-  /// 切换音质（保持播放进度）
-  ///
-  /// [qualityKey] 编码音质 key，[effectKey] 可选音效 key（'none' 表示无效果）。
-  /// 有效果时优先尝试音效 URL，失败后回退到编码音质候选链。
   Future<bool> switchQuality(
     Song song,
     String qualityKey, {
     Duration? currentPosition,
     String effectKey = 'none',
   }) async {
-    if (song.hash == null || song.hash!.isEmpty) return false;
-
-    final pos = currentPosition ?? position.value;
+    if (song.filePath?.isNotEmpty == true || isLoading.value) return false;
+    final version = ++_playRequestVersion;
     final wasPlaying = _player.playing;
-
-    // 暂停当前播放
-    await _player.pause();
-
+    _hasActivePlayback = false;
+    isLoading.value = true;
     try {
-      // 失效缓存，_buildCandidates 会重新查询
-      invalidatePrivilege(song.hash);
-
-      bool played = false;
-
-      // 有效果选中时有 privilege 数据 → 优先尝试效果 URL
-      if (effectKey != 'none') {
-        // 先触发 privilege 加载
-        await _buildCandidates(song, qualityKey);
-        final effectOpts = _currentEffectOptions;
-        if (effectOpts.isNotEmpty) {
-          final matched = effectOpts.where((o) => o.value == effectKey);
-          if (matched.isNotEmpty) {
-            final opt = matched.first;
-            try {
-              final songUrl = await _musicService.getSongUrl(
-                song.id,
-                hash: opt.hash.isNotEmpty ? opt.hash : song.hash,
-                quality: opt.value,
-              );
-              if (!songUrl.isVideo && songUrl.url.isNotEmpty) {
-                await _playWithCache(
-                  songUrl.url,
-                  opt.hash.isNotEmpty ? opt.hash : song.hash,
-                );
-                _lastUrlFetchTime = DateTime.now();
-                resolvedQualityNotifier.value = opt.value;
-                await _player.seek(pos);
-                if (wasPlaying) await _player.play();
-                played = true;
-                Log.i(
-                  'audio_engine',
-                  'effect switch: -> ${opt.value} (${opt.label})',
-                );
-              }
-            } catch (_) {
-              // 效果失败，降级到编码音质
-            }
-          }
-        }
-      }
-
-      // 效果未选中或效果失败 → 编码音质候选链
-      if (!played) {
-        final candidates = await _buildCandidates(song, qualityKey);
-        for (final c in candidates) {
-          try {
-            final songUrl = await _musicService.getSongUrl(
-              song.id,
-              hash: c.hash.isNotEmpty ? c.hash : song.hash,
-              quality: c.quality,
-            );
-            if (songUrl.isVideo) continue;
-            if (songUrl.url.isNotEmpty) {
-              await _playWithCache(
-                songUrl.url,
-                c.hash.isNotEmpty ? c.hash : song.hash,
-              );
-              _lastUrlFetchTime = DateTime.now();
-              resolvedQualityNotifier.value = c.quality;
-
-              await _player.seek(pos);
-
-              if (wasPlaying) {
-                await _player.play();
-              }
-              played = true;
-              Log.i(
-                'audio_engine',
-                'quality switch: -> ${c.quality} (${c.label})',
-              );
-              break;
-            }
-          } catch (_) {
-            continue;
-          }
-        }
-      }
-
-      if (!played) {
-        // 切换失败，尝试恢复
-        if (wasPlaying) await _player.play();
-        return false;
-      }
-
+      await _player.pause();
+      if (version != _playRequestVersion) return false;
+      final loaded = await _loadOnline(
+        song,
+        qualityKey,
+        effectKey,
+        version,
+        initialPosition: currentPosition ?? position.value,
+      );
+      if (version != _playRequestVersion || !loaded) return false;
+      if (wasPlaying) _startPlayback(version);
       return true;
-    } catch (e, s) {
-      Log.e('audio_engine', 'quality switch error', e, s);
-      if (wasPlaying) await _player.play();
+    } catch (e) {
+      if (version == _playRequestVersion) {
+        Log.w(
+          'audio_engine',
+          'quality switch failed request=$version (${e.runtimeType})',
+        );
+        if (e is NeedLoginException) error.value = '播放需要重新登录';
+        if (wasPlaying) _startPlayback(version);
+      }
       return false;
+    } finally {
+      if (version == _playRequestVersion) isLoading.value = false;
     }
   }
 
-  void clearError() {
-    error.value = null;
-  }
+  void clearError() => error.value = null;
 
-  void resetForNewSong() {
-    // 立即停止上一首播放，避免新旧歌重叠
-    _player.stop();
-    _playAttempts = 0;
+  void resetForNewSong({bool loading = true}) {
     _playRequestVersion++;
+    _hasActivePlayback = false;
+    _sourceLoaded = false;
+    _lastUrlFetchTime = null;
+    if (_fadeTimer?.isActive == true) {
+      _fadeTimer?.cancel();
+      setVolume(1.0);
+    }
+    _stopping = _player.stop().catchError((Object e) {
+      Log.w('audio_engine', 'stop failed (${e.runtimeType})');
+    });
     error.value = null;
-    isLoading.value = true;
+    isLoading.value = loading;
     isCompleting.value = false;
     resolvedQualityNotifier.value = null;
     _currentQualityOptions = [];
     _currentEffectOptions = [];
   }
 
-  Future<void> seek(Duration pos) async {
-    await _player.seek(pos);
-  }
-
-  /// 尝试用缓存播放：有缓存则用本地文件秒开，否则流式播放 + 后台缓存。
-  Future<void> _playWithCache(String url, String? songHash) async {
-    final hash = songHash ?? '';
-    if (hash.isNotEmpty) {
-      final cachedPath = await AudioCacheService.instance.getCachedPath(hash);
-      if (cachedPath != null) {
-        Log.i('audio_engine', 'cache hit: $hash');
-        await _player.setFilePath(cachedPath);
-        return;
-      }
-    }
-    // 无缓存：流式播放 + 后台下载
-    await _player.setUrl(url);
-    if (hash.isNotEmpty) {
-      AudioCacheService.instance.downloadInBackground(hash, url);
-    }
-  }
+  Future<void> seek(Duration pos) => _player.seek(pos);
 
   Future<void> seekAndPlay(Duration pos) async {
-    await _player.seek(pos);
-    await _player.play();
-    isPlaying.value = true;
-    isLoading.value = false;
+    final version = _playRequestVersion;
+    try {
+      await _player.seek(pos);
+      _startPlayback(version);
+    } catch (e) {
+      _onPlayError(version, e);
+    }
   }
 
-  Future<void> pause() async {
-    await _player.pause();
-  }
+  Future<void> pause() => _player.pause();
 
   double get volume => _player.volume;
 
   void setVolume(double volume) {
-    _player.setVolume(volume);
+    unawaited(_player.setVolume(volume).catchError((Object _) {}));
   }
 
   void setSpeed(double speed) {
     _speed = speed;
-    _player.setSpeed(speed);
+    unawaited(_player.setSpeed(speed).catchError((Object _) {}));
   }
 
-  /// 淡入：从静音逐渐升到正常音量
   void _startFadeIn() {
-    final dur = crossfadeMs;
-    if (dur <= 0) return;
-    final steps = (dur / 50).round().clamp(5, 100);
-    final interval = Duration(milliseconds: dur ~/ steps);
-    _player.setVolume(0.0);
-    double vol = 0.0;
-    Timer.periodic(interval, (timer) {
-      vol += 1.0 / steps;
-      if (vol >= 1.0) {
-        _player.setVolume(1.0);
-        timer.cancel();
-      } else {
-        _player.setVolume(vol);
-      }
+    _fadeTimer?.cancel();
+    final steps = (crossfadeMs / 50).round().clamp(5, 100);
+    final interval = Duration(milliseconds: crossfadeMs ~/ steps);
+    setVolume(0.0);
+    _fadeTimer = Timer.periodic(interval, (timer) {
+      setVolume((timer.tick / steps).clamp(0.0, 1.0));
+      if (timer.tick >= steps) timer.cancel();
     });
   }
 
-  /// 未登录时弹出登录提醒；返回 true 表示已显示登录弹窗
-  bool _tryShowLoginIfUnauth() {
-    final ctx = app.navKey.currentContext;
-    if (ctx == null) return false;
-    final auth = ctx.read<AuthProvider>();
-    if (!auth.isLoggedIn) {
-      showLoginRequiredDialog(ctx);
-      return true;
-    }
-    return false;
-  }
-
   void dispose() {
-    _positionSub?.cancel();
-    _durationSub?.cancel();
-    _processingStateSub?.cancel();
-    _playbackSub?.cancel();
+    _playRequestVersion++;
+    _hasActivePlayback = false;
+    _fadeTimer?.cancel();
+    _positionSub.cancel();
+    _durationSub.cancel();
+    _processingStateSub.cancel();
+    _playingSub.cancel();
+    _playbackSub.cancel();
     position.dispose();
     duration.dispose();
     isLoading.dispose();
@@ -670,18 +451,6 @@ class AudioEngine {
     error.dispose();
     isCompleting.dispose();
     resolvedQualityNotifier.dispose();
-    _player.dispose();
+    unawaited(_player.dispose());
   }
-}
-
-/// 内部候选结构：一个音质候选项的 quality + hash + label
-class _Candidate {
-  final String quality;
-  final String hash;
-  final String label;
-  const _Candidate({
-    required this.quality,
-    required this.hash,
-    required this.label,
-  });
 }

@@ -7,6 +7,7 @@ import '../models/radio.dart';
 import '../models/song_mapper.dart';
 import '../models/latest_listen_info.dart';
 import '../models/vip_info.dart';
+import '../models/concept_vip.dart';
 
 class UserRepository extends BaseRepository {
   UserRepository(super.client);
@@ -31,7 +32,23 @@ class UserRepository extends BaseRepository {
     return VipInfo.fromJson(data);
   }
 
-  Future<List<Map<String, dynamic>>> getUserHistory({String? bp, int pageSize = 300}) async {
+  Future<ConceptVipSnapshot> getConceptVip() async {
+    final res = await get(
+      '/youth/union/vip',
+      params: const {
+        'busi_type': 'concept',
+        'opt_product_types': 'dvip,qvip',
+        'product_type': 'svip',
+      },
+      silent: true,
+    );
+    return ConceptVipSnapshot.fromResponse(res);
+  }
+
+  Future<List<Map<String, dynamic>>> getUserHistory({
+    String? bp,
+    int pageSize = 300,
+  }) async {
     final params = <String, dynamic>{'pagesize': pageSize};
     if (bp != null) params['bp'] = bp;
     final res = await get('/user/history', params: params);
@@ -82,24 +99,33 @@ class UserRepository extends BaseRepository {
     return get('/lastest/songs/listen', params: {'pagesize': 1});
   }
 
-  Future<List<Map<String, dynamic>>> getUserCloudDisk(
-      {int page = 1, int pageSize = 200}) async {
-    final res =
-        await get('/user/cloud', params: {'page': page, 'pagesize': pageSize});
+  Future<List<Map<String, dynamic>>> getUserCloudDisk({
+    int page = 1,
+    int pageSize = 200,
+  }) async {
+    final res = await get(
+      '/user/cloud',
+      params: {'page': page, 'pagesize': pageSize},
+    );
     final data = res['data'];
     if (data is Map) {
-      final list = data['list'] as List<dynamic>?
-          ?? data['songs'] as List<dynamic>?
-          ?? data['data'] as List<dynamic>?
-          ?? data['items'] as List<dynamic>?;
+      final list =
+          data['list'] as List<dynamic>? ??
+          data['songs'] as List<dynamic>? ??
+          data['data'] as List<dynamic>? ??
+          data['items'] as List<dynamic>?;
       if (list != null) return list.cast<Map<String, dynamic>>();
     }
     if (data is List) return data.cast<Map<String, dynamic>>();
     return [];
   }
 
-  Future<String> getCloudSongUrl(String hash,
-      {int? albumId, String? name, int? albumAudioId}) async {
+  Future<String> getCloudSongUrl(
+    String hash, {
+    int? albumId,
+    String? name,
+    int? albumAudioId,
+  }) async {
     final params = <String, dynamic>{'hash': hash};
     if (albumId != null) params['album_id'] = albumId;
     if (name != null && name.isNotEmpty) params['name'] = name;
@@ -136,19 +162,28 @@ class UserRepository extends BaseRepository {
   // MV:   return [];
   // MV: }
 
-  Future<List<Map<String, dynamic>>> getFollowedArtistNews(
-      {int page = 1, int pageSize = 200}) async {
-    final res = await get('/user/follow/message',
-        params: {'id': _userId, 'page': page, 'pagesize': pageSize});
+  Future<List<Map<String, dynamic>>> getFollowedArtistNews({
+    int page = 1,
+    int pageSize = 200,
+  }) async {
+    final res = await get(
+      '/user/follow/message',
+      params: {'id': _userId, 'page': page, 'pagesize': pageSize},
+    );
     final raw = res['data'];
     if (raw is List) return raw.cast<Map<String, dynamic>>();
     return [];
   }
 
-  Future<List<Comment>> getMusicComments(int songId,
-      {int page = 1, int pageSize = 200}) async {
-    final res = await get('/comment/music',
-        params: {'mixsongid': songId, 'page': page, 'pagesize': pageSize});
+  Future<List<Comment>> getMusicComments(
+    int songId, {
+    int page = 1,
+    int pageSize = 200,
+  }) async {
+    final res = await get(
+      '/comment/music',
+      params: {'mixsongid': songId, 'page': page, 'pagesize': pageSize},
+    );
     final raw = res['data'];
     if (raw is List) {
       return raw
@@ -186,7 +221,8 @@ class UserRepository extends BaseRepository {
     try {
       final server = await getServerTime();
       if (server != null) {
-        _serverTimeOffsetSec = server.millisecondsSinceEpoch ~/ 1000 -
+        _serverTimeOffsetSec =
+            server.millisecondsSinceEpoch ~/ 1000 -
             now.millisecondsSinceEpoch ~/ 1000;
         _serverTimeFetchedAt = now;
         return server.millisecondsSinceEpoch ~/ 1000;
@@ -218,8 +254,10 @@ class UserRepository extends BaseRepository {
   }
 
   Future<List<RadioStation>> getFmRecommend() async {
-    final res =
-        await cachedGet('/fm/recommend', ttl: const Duration(minutes: 30));
+    final res = await cachedGet(
+      '/fm/recommend',
+      ttl: const Duration(minutes: 30),
+    );
     final raw = res['data'];
     if (raw is List) {
       return raw

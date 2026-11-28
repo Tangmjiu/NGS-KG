@@ -1,0 +1,172 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ngskg_plus/models/song.dart';
+import 'package:ngskg_plus/services/download_manager_service.dart';
+import 'package:ngskg_plus/services/music_service.dart';
+
+final _audioBytes = utf8.encode('offline rendition fixture');
+final _audioHash = md5.convert(_audioBytes).toString();
+const _lrc = '[00:01.00]第一句';
+const _song = Song(
+  id: 123,
+  mixSongId: 302362878,
+  name: '测试歌曲',
+  artists: ['测试歌手'],
+  albumName: '测试专辑',
+  albumCoverUrl: 'https://media.example/cover.png',
+  duration: 219,
+  hash: 'cccccccccccccccccccccccccccccccc',
+);
+
+Map<String, dynamic> _privilegeFixture() {
+  Map<String, dynamic> quality(
+    String name, {
+    int privilege = 0,
+    bool listenOnly = false,
+  }) => {
+    'quality': name,
+    'hash': _audioHash,
+    'size': _audioBytes.length,
+    'exists': true,
+    'obtainable': true,
+    'free_listen': listenOnly,
+    'need_vip': privilege != 0,
+    'privilege': privilege,
+  };
+  return {
+    'quality_vip': [
+      {
+        'qualities': [
+          quality('128'),
+          quality('320', privilege: 1),
+          quality('flac', listenOnly: true),
+        ],
+      },
+    ],
+  };
+}
+
+class _Music extends Fake implements MusicService {
+  @override
+  Future<Map<String, dynamic>> getPrivilegeLite(String hash) async =>
+      _privilegeFixture();
+
+  @override
+  Future<SongUrl> getSongUrl(int id, {String? hash, String? quality}) async =>
+      SongUrl(id: id, url: 'https://media.example/track.mp3');
+
+  @override
+  Future<Map<String, dynamic>> searchLyricByHash(
+    String hash, {
+    String? keywords,
+  }) async => {
+    'candidates': [
+      {'id': '123', 'accesskey': 'fixture'},
+    ],
+  };
+
+  @override
+  Future<Uint8List> fetchKrcContent(int lyricId, String accessKey) async =>
+      Uint8List(0);
+
+  @override
+  Future<String> fetchLyricContent(int lyricId, String accessKey) async => _lrc;
+}
+
+class _MediaAdapter implements HttpClientAdapter {
+  _MediaAdapter({this.corrupt = false});
+  final bool corrupt;
+  final requests = <String>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options.uri.path);
+    final cover = options.uri.path == '/cover.png';
+    final bytes = cover
+        ? base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO3SZhkAAAAASUVORK5CYII=',
+          )
+        : corrupt
+        ? _audioBytes.sublist(0, 8)
+        : _audioBytes;
+    return ResponseBody.fromBytes(
+      bytes,
+      200,
+      headers: {
+        Headers.contentLengthHeader: ['${bytes.length}'],
+        Headers.contentTypeHeader: [cover ? 'image/png' : 'audio/mpeg'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+void main() {
+  test('只列出可确认的下载音质', () {
+    final options = DownloadVariant.fromPrivilege(_privilegeFixture());
+    expect(options.map((option) => option.quality), ['128']);
+  });
+
+  test('重启后从本地恢复音频、资料、封面和歌词', () async {
+    final root = await Directory.systemTemp.createTemp('watch-download-test-');
+    addTearDown(() => root.delete(recursive: true));
+    final media = _MediaAdapter();
+    final manager = DownloadManagerService(
+      _Music(),
+      documents: () async => root,
+      media: Dio()..httpClientAdapter = media,
+    );
+    addTearDown(manager.dispose);
+    final saved = await manager.save(
+      _song,
+      (await manager.variantsFor(_song)).single,
+    );
+    expect(media.requests, ['/track.mp3', '/cover.png']);
+    final restored = DownloadManagerService(
+      _Music(),
+      documents: () async => root,
+    );
+    addTearDown(restored.dispose);
+    await restored.load();
+    final track = restored.tracks.single;
+    final song = track.toSong();
+    expect(track.quality, '128');
+    expect(track.hasCover, isTrue);
+    expect(track.hasLyrics, isTrue);
+    expect(song.filePath, saved.toSong().filePath);
+    expect(await File(song.filePath!).readAsBytes(), _audioBytes);
+    expect(song.mixSongId, _song.mixSongId);
+    expect(song.artistDisplay, _song.artistDisplay);
+    expect(song.albumName, _song.albumName);
+    expect(song.lyrics, _lrc);
+    await restored.remove(track);
+    await restored.load(refresh: true);
+    expect(restored.tracks, isEmpty);
+  });
+
+  test('音质文件校验不符时不会加入已下载', () async {
+    final root = await Directory.systemTemp.createTemp('watch-download-test-');
+    addTearDown(() => root.delete(recursive: true));
+    final manager = DownloadManagerService(
+      _Music(),
+      documents: () async => root,
+      media: Dio()..httpClientAdapter = _MediaAdapter(corrupt: true),
+    );
+    addTearDown(manager.dispose);
+    final variant = (await manager.variantsFor(_song)).single;
+    await expectLater(manager.save(_song, variant), throwsFormatException);
+    await manager.load(refresh: true);
+    expect(manager.tracks, isEmpty);
+  });
+}

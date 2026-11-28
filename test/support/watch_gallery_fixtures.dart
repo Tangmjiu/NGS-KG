@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ngskg_plus/models/concept_vip.dart';
 import 'package:ngskg_plus/models/local_song.dart';
 import 'package:ngskg_plus/models/playlist.dart';
 import 'package:ngskg_plus/models/rank_entry.dart';
@@ -109,6 +110,25 @@ class GalleryAuth extends Fake with ChangeNotifier implements AuthProvider {
   @override
   bool get isLoggedIn => user != null;
   @override
+  int? get sessionGeneration => user == null ? null : 1;
+  @override
+  int? get expirationNotice => null;
+  @override
+  String? get membershipBadge => user == null ? null : '概念版 VIP';
+  @override
+  ConceptVipSnapshot get conceptVipSnapshot => ConceptVipSnapshot(
+    entitlements: [
+      ConceptVip(productType: 'svip', isVip: true, endTime: DateTime(2099, 12, 31)),
+      const ConceptVip(productType: 'tvip', isVip: false),
+    ],
+  );
+  @override
+  bool get membershipLoading => false;
+  @override
+  bool get membershipFailed => false;
+  @override
+  Future<void> refreshMembership() async {}
+  @override
   Future<void> sendCaptcha(String phone) async {}
   @override
   Future<bool> loginWithPhone(String phone, String code) async => false;
@@ -193,6 +213,15 @@ class GalleryQuality extends Fake
   @override
   String wifiQuality = '320';
   @override
+  String cellularQuality = '128';
+  @override
+  String get downloadQuality => 'flac';
+  @override
+  Future<void> setCellularQuality(String key) async {
+    cellularQuality = key;
+    notifyListeners();
+  }
+  @override
   Future<void> setWifiQuality(String key) async {
     wifiQuality = key;
     notifyListeners();
@@ -200,10 +229,32 @@ class GalleryQuality extends Fake
 }
 
 class GalleryMusic extends Fake implements MusicService {
+  @override
+  Future<User?> getUserDetail() async => const User(userId: 42, nickname: '小夜');
+
+  @override
+  Future<Map<String, dynamic>> getPrivilegeLite(String hash) async => {
+    'quality_vip': [
+      {'qualities': [
+        for (final (name, bytes) in [('128', 2850000), ('320', 7600000), ('flac', 21800000)])
+          {'quality': name, 'size': bytes, 'hash': hash, 'exists': true,
+           'obtainable': true, 'free_listen': false, 'need_vip': false, 'privilege': 0},
+      ]},
+    ],
+  };
+
   Completer<List<Song>>? pendingSearch;
   Completer<List<RankEntry>>? pendingRanks;
   Completer<List<Song>>? pendingRankSongs;
   Completer<List<Map<String, dynamic>>>? pendingFm;
+  @override
+  Future<ConceptVipSnapshot> getConceptVip() async => ConceptVipSnapshot(
+    entitlements: [
+      ConceptVip(productType: 'svip', isVip: true, endTime: DateTime(2099, 12, 31)),
+      const ConceptVip(productType: 'tvip', isVip: false),
+      const ConceptVip(productType: 'qvip', isVip: null),
+    ],
+  );
   @override
   Future<List<Song>> search(
     String keyword, {

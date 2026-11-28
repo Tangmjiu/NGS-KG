@@ -18,10 +18,10 @@ class VipInfo {
   /// 是否 VIP（1=有效）
   final int isVip;
 
-  /// VIP 类型数值（1=付费音乐包, 6=豪华VIP，可能为 null）
+  /// VIP 类型数值（1=付费音乐包，6=超级 VIP，可能为 null）
   final int? vipType;
 
-  /// 产品类型（"tvip"=普通VIP, "svip"=超级VIP/豪华VIP）
+  /// 概念版产品类型（"tvip"=畅听 VIP，"svip"=概念版 VIP）
   final String? productType;
 
   /// 开通时间
@@ -68,9 +68,9 @@ class VipInfo {
     if (productType != null) {
       switch (productType) {
         case 'svip':
-          return '超级VIP';
+          return '概念版 VIP';
         case 'tvip':
-          return 'VIP';
+          return '畅听 VIP';
       }
     }
 
@@ -79,7 +79,7 @@ class VipInfo {
       case 1:
         return '付费音乐包';
       case 6:
-        return '豪华VIP';
+        return '超级 VIP';
       default:
         return 'VIP';
     }

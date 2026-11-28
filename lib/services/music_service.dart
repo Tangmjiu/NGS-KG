@@ -12,6 +12,7 @@ import '../models/artist.dart';
 import '../models/radio.dart';
 import '../models/playlist_tag.dart';
 import '../models/card_section.dart';
+import '../models/concept_vip.dart';
 import '../models/latest_listen_info.dart';
 import '../models/scene_category.dart';
 import '../models/song_mapper.dart';
@@ -28,37 +29,48 @@ class MusicService {
   final UserRepository user;
 
   MusicService()
-      : song = SongRepository(ApiClient.instance),
-        playlist = PlaylistRepository(ApiClient.instance),
-        album = AlbumRepository(ApiClient.instance),
-        artist = ArtistRepository(ApiClient.instance),
-        user = UserRepository(ApiClient.instance);
+    : song = SongRepository(ApiClient.instance),
+      playlist = PlaylistRepository(ApiClient.instance),
+      album = AlbumRepository(ApiClient.instance),
+      artist = ArtistRepository(ApiClient.instance),
+      user = UserRepository(ApiClient.instance);
 
   // ─── Song ───
 
-  Future<List<Song>> search(String keyword,
-          {int limit = 30, int offset = 0, String type = 'song'}) =>
-      song.search(keyword, limit: limit, offset: offset, type: type);
+  Future<List<Song>> search(
+    String keyword, {
+    int limit = 30,
+    int offset = 0,
+    String type = 'song',
+  }) => song.search(keyword, limit: limit, offset: offset, type: type);
 
-  Future<List<Map<String, dynamic>>> searchPlaylists(String keyword,
-          {int limit = 30, int offset = 0}) =>
-      _searchRaw(keyword, 'special', limit: limit, offset: offset);
+  Future<List<Map<String, dynamic>>> searchPlaylists(
+    String keyword, {
+    int limit = 30,
+    int offset = 0,
+  }) => _searchRaw(keyword, 'special', limit: limit, offset: offset);
 
-  Future<List<Map<String, dynamic>>> searchAlbums(String keyword,
-          {int limit = 30, int offset = 0}) =>
-      _searchRaw(keyword, 'album', limit: limit, offset: offset);
+  Future<List<Map<String, dynamic>>> searchAlbums(
+    String keyword, {
+    int limit = 30,
+    int offset = 0,
+  }) => _searchRaw(keyword, 'album', limit: limit, offset: offset);
 
-  Future<List<Map<String, dynamic>>> searchArtists(String keyword,
-          {int limit = 30, int offset = 0}) =>
-      _searchRaw(keyword, 'author', limit: limit, offset: offset);
+  Future<List<Map<String, dynamic>>> searchArtists(
+    String keyword, {
+    int limit = 30,
+    int offset = 0,
+  }) => _searchRaw(keyword, 'author', limit: limit, offset: offset);
 
   // MV: Future<List<Map<String, dynamic>>> searchMvs(String keyword,
   // MV:         {int limit = 30, int offset = 0}) =>
   // MV:     _searchRaw(keyword, 'mv', limit: limit, offset: offset);
 
-  Future<List<Map<String, dynamic>>> searchLyrics(String keyword,
-          {int limit = 30, int offset = 0}) =>
-      _searchRaw(keyword, 'lyric', limit: limit, offset: offset);
+  Future<List<Map<String, dynamic>>> searchLyrics(
+    String keyword, {
+    int limit = 30,
+    int offset = 0,
+  }) => _searchRaw(keyword, 'lyric', limit: limit, offset: offset);
 
   Future<List<String>> getSearchSuggest(String keyword) =>
       song.getSearchSuggest(keyword);
@@ -76,12 +88,13 @@ class MusicService {
 
   Future<bool> uploadMixPlayHistory(String mixSongId) async {
     try {
-      final ot =
-          (DateTime.now().millisecondsSinceEpoch / 1000).round().toString();
-      await _oneShotGet('/playhistory/upload', params: {
-        'mxid': mixSongId,
-        'ot': ot,
-      });
+      final ot = (DateTime.now().millisecondsSinceEpoch / 1000)
+          .round()
+          .toString();
+      await _oneShotGet(
+        '/playhistory/upload',
+        params: {'mxid': mixSongId, 'ot': ot},
+      );
       return true;
     } catch (_) {
       return false;
@@ -90,8 +103,10 @@ class MusicService {
 
   Future<List<Song>> getUserListenHistory({int type = 0}) async {
     try {
-      final res =
-          await _oneShotGet('/user/listen', params: {'type': type.toString()});
+      final res = await _oneShotGet(
+        '/user/listen',
+        params: {'type': type.toString()},
+      );
       final data = res;
       final songs = (data['data'] ?? data['list'] ?? []) as List<dynamic>;
       return songs
@@ -103,9 +118,10 @@ class MusicService {
     }
   }
 
-  Future<Map<String, dynamic>> searchLyricByHash(String hash,
-          {String? keywords}) =>
-      song.searchLyricByHash(hash, keywords: keywords);
+  Future<Map<String, dynamic>> searchLyricByHash(
+    String hash, {
+    String? keywords,
+  }) => song.searchLyricByHash(hash, keywords: keywords);
 
   Future<String> fetchLyricContent(int lyricId, String accessKey) =>
       song.fetchLyricContent(lyricId, accessKey);
@@ -132,46 +148,67 @@ class MusicService {
   Future<PlaylistDetail> getPlaylistDetail(String gcId) =>
       playlist.getPlaylistDetail(gcId);
 
-  Future<List<Song>> getPlaylistTracks(String gcId,
-          {int page = 1, int pageSize = 30}) =>
-      playlist.getPlaylistTracks(gcId, page: page, pageSize: pageSize);
+  Future<List<Song>> getPlaylistTracks(
+    String gcId, {
+    int page = 1,
+    int pageSize = 30,
+  }) => playlist.getPlaylistTracks(gcId, page: page, pageSize: pageSize);
 
-  Future<List<Song>> getPlaylistTracksById(int listid,
-          {int page = 1, int pageSize = 30}) =>
-      playlist.getPlaylistTracksById(listid, page: page, pageSize: pageSize);
+  Future<List<Song>> getPlaylistTracksById(
+    int listid, {
+    int page = 1,
+    int pageSize = 30,
+  }) => playlist.getPlaylistTracksById(listid, page: page, pageSize: pageSize);
 
-  Future<List<Playlist>> getUserPlaylist(
-          {int? userId, int page = 1, int pageSize = 200}) =>
+  Future<List<Playlist>> getUserPlaylist({
+    int? userId,
+    int page = 1,
+    int pageSize = 200,
+  }) =>
       playlist.getUserPlaylist(userId: userId, page: page, pageSize: pageSize);
 
-  Future<List<Playlist>> getTopPlaylists(
-          {int limit = 200, int offset = 0, int categoryId = 0}) =>
-      playlist.getTopPlaylists(
-          limit: limit, offset: offset, categoryId: categoryId);
+  Future<List<Playlist>> getTopPlaylists({
+    int limit = 200,
+    int offset = 0,
+    int categoryId = 0,
+  }) => playlist.getTopPlaylists(
+    limit: limit,
+    offset: offset,
+    categoryId: categoryId,
+  );
 
   Future<List<PlaylistTag>> getPlaylistTags() => playlist.getPlaylistTags();
 
-  Future<List<Comment>> getPlaylistComments(int playlistId,
-          {int page = 1, int pageSize = 200}) =>
+  Future<List<Comment>> getPlaylistComments(
+    int playlistId, {
+    int page = 1,
+    int pageSize = 200,
+  }) =>
       playlist.getPlaylistComments(playlistId, page: page, pageSize: pageSize);
 
   Future<List<Playlist>> getSimilarPlaylists(String ids) =>
       playlist.getSimilarPlaylists(ids);
 
-  Future<List<Song>> getPlaylistTracksNew(int listid,
-          {int page = 1, int pageSize = 30}) =>
-      playlist.getPlaylistTracksNew(listid, page: page, pageSize: pageSize);
+  Future<List<Song>> getPlaylistTracksNew(
+    int listid, {
+    int page = 1,
+    int pageSize = 30,
+  }) => playlist.getPlaylistTracksNew(listid, page: page, pageSize: pageSize);
 
-  Future<Map<String, dynamic>> createPlaylist(String name,
-      {int type = 0,
-      int isPri = 0,
-      int? listCreateListid,
-      int? listCreateUserid}) async {
-    return playlist.createPlaylist(name,
-        type: type,
-        isPri: isPri,
-        listCreateListid: listCreateListid,
-        listCreateUserid: listCreateUserid);
+  Future<Map<String, dynamic>> createPlaylist(
+    String name, {
+    int type = 0,
+    int isPri = 0,
+    int? listCreateListid,
+    int? listCreateUserid,
+  }) async {
+    return playlist.createPlaylist(
+      name,
+      type: type,
+      isPri: isPri,
+      listCreateListid: listCreateListid,
+      listCreateUserid: listCreateUserid,
+    );
   }
 
   Future<void> deletePlaylist(int listid) async {
@@ -183,7 +220,9 @@ class MusicService {
   }
 
   Future<Map<String, dynamic>> removeTracksFromPlaylist(
-      int listid, String fileids) {
+    int listid,
+    String fileids,
+  ) {
     return playlist
         .removeTracksFromPlaylist(listid, fileids)
         .then((_) => <String, dynamic>{});
@@ -197,14 +236,23 @@ class MusicService {
 
   Future<List<RankEntry>> getRankList() => album.getRankList();
 
-  Future<List<Song>> getRankAudios(int rankId,
-          {int page = 1, int pageSize = 200, int? rankCid}) =>
-      album.getRankAudios(rankId,
-          page: page, pageSize: pageSize, rankCid: rankCid);
+  Future<List<Song>> getRankAudios(
+    int rankId, {
+    int page = 1,
+    int pageSize = 200,
+    int? rankCid,
+  }) => album.getRankAudios(
+    rankId,
+    page: page,
+    pageSize: pageSize,
+    rankCid: rankCid,
+  );
 
-  Future<List<Album>> getTopAlbums(
-          {int? type, int page = 1, int pageSize = 30}) =>
-      album.getTopAlbums(type: type, page: page, pageSize: pageSize);
+  Future<List<Album>> getTopAlbums({
+    int? type,
+    int page = 1,
+    int pageSize = 30,
+  }) => album.getTopAlbums(type: type, page: page, pageSize: pageSize);
 
   Future<List<SceneCategory>> getSceneLists() => album.getSceneLists();
 
@@ -215,8 +263,10 @@ class MusicService {
   Future<Map<String, dynamic>> getIpZoneHome(int id) => album.getIpZoneHome(id);
 
   Future<List<Map<String, dynamic>>> getStyleTags() async {
-    final res = await _oneShotGet('/everyday/style/recommend',
-        params: {'platform': 'android'});
+    final res = await _oneShotGet(
+      '/everyday/style/recommend',
+      params: {'platform': 'android'},
+    );
     final data = res['data'];
     if (data is Map) {
       final list = data['tag_list'] as List<dynamic>?;
@@ -233,15 +283,29 @@ class MusicService {
   Future<Map<String, dynamic>> getArtistDetail(int artistId) =>
       artist.getArtistDetail(artistId);
 
-  Future<List<Song>> getArtistAudios(int artistId,
-          {int page = 1, int pageSize = 50, String sort = 'hot'}) =>
-      artist.getArtistAudios(artistId,
-          page: page, pageSize: pageSize, sort: sort);
+  Future<List<Song>> getArtistAudios(
+    int artistId, {
+    int page = 1,
+    int pageSize = 50,
+    String sort = 'hot',
+  }) => artist.getArtistAudios(
+    artistId,
+    page: page,
+    pageSize: pageSize,
+    sort: sort,
+  );
 
-  Future<List<Album>> getArtistAlbums(int artistId,
-          {int page = 1, int pageSize = 50, String sort = 'hot'}) =>
-      artist.getArtistAlbums(artistId,
-          page: page, pageSize: pageSize, sort: sort);
+  Future<List<Album>> getArtistAlbums(
+    int artistId, {
+    int page = 1,
+    int pageSize = 50,
+    String sort = 'hot',
+  }) => artist.getArtistAlbums(
+    artistId,
+    page: page,
+    pageSize: pageSize,
+    sort: sort,
+  );
 
   // MV: Future<List<Map<String, dynamic>>> getArtistVideos(int artistId,
   // MV:         {int page = 1, int pageSize = 20}) =>
@@ -257,6 +321,8 @@ class MusicService {
 
   Future<VipInfo?> getVipInfo() => user.getVipInfo();
 
+  Future<ConceptVipSnapshot> getConceptVip() => user.getConceptVip();
+
   Future<List<Map<String, dynamic>>> getUserHistory({String? bp}) =>
       user.getUserHistory(bp: bp);
 
@@ -265,14 +331,22 @@ class MusicService {
   Future<Map<String, dynamic>> getContinuePlayInfo() =>
       user.getContinuePlayInfo();
 
-  Future<List<Map<String, dynamic>>> getUserCloudDisk(
-          {int page = 1, int pageSize = 200}) =>
-      user.getUserCloudDisk(page: page, pageSize: pageSize);
+  Future<List<Map<String, dynamic>>> getUserCloudDisk({
+    int page = 1,
+    int pageSize = 200,
+  }) => user.getUserCloudDisk(page: page, pageSize: pageSize);
 
-  Future<String> getCloudSongUrl(String hash,
-          {int? albumId, String? name, int? albumAudioId}) =>
-      user.getCloudSongUrl(hash,
-          albumId: albumId, name: name, albumAudioId: albumAudioId);
+  Future<String> getCloudSongUrl(
+    String hash, {
+    int? albumId,
+    String? name,
+    int? albumAudioId,
+  }) => user.getCloudSongUrl(
+    hash,
+    albumId: albumId,
+    name: name,
+    albumAudioId: albumAudioId,
+  );
 
   // MV: Future<List<Map<String, dynamic>>> getFavoriteVideos(
   // MV:         {int page = 1, int pageSize = 200}) =>
@@ -282,13 +356,16 @@ class MusicService {
   // MV:         {int page = 1, int pageSize = 200}) =>
   // MV:     user.getLikedVideos(page: page, pageSize: pageSize);
 
-  Future<List<Map<String, dynamic>>> getFollowedArtistNews(
-          {int page = 1, int pageSize = 200}) =>
-      user.getFollowedArtistNews(page: page, pageSize: pageSize);
+  Future<List<Map<String, dynamic>>> getFollowedArtistNews({
+    int page = 1,
+    int pageSize = 200,
+  }) => user.getFollowedArtistNews(page: page, pageSize: pageSize);
 
-  Future<List<Comment>> getMusicComments(int songId,
-          {int page = 1, int pageSize = 200}) =>
-      user.getMusicComments(songId, page: page, pageSize: pageSize);
+  Future<List<Comment>> getMusicComments(
+    int songId, {
+    int page = 1,
+    int pageSize = 200,
+  }) => user.getMusicComments(songId, page: page, pageSize: pageSize);
 
   Future<void> uploadPlayHistory(int songId, {int? duration}) =>
       user.uploadPlayHistory(songId, duration: duration);
@@ -379,25 +456,32 @@ class MusicService {
   // ─── 乐库 / 电台 ───
 
   Future<List<Map<String, dynamic>>> getYuekuRadio() =>
-      _oneShotGet('/yueku/fm').then((res) => res['data'] is List
-          ? (res['data'] as List).cast<Map<String, dynamic>>()
-          : []);
+      _oneShotGet('/yueku/fm').then(
+        (res) => res['data'] is List
+            ? (res['data'] as List).cast<Map<String, dynamic>>()
+            : [],
+      );
 
   Future<List<Map<String, dynamic>>> getYuekuAll() =>
-      _oneShotGet('/yueku').then((res) => res['data'] is List
-          ? (res['data'] as List).cast<Map<String, dynamic>>()
-          : []);
+      _oneShotGet('/yueku').then(
+        (res) => res['data'] is List
+            ? (res['data'] as List).cast<Map<String, dynamic>>()
+            : [],
+      );
 
   Future<List<Map<String, dynamic>>> getFmClass() =>
-      _oneShotGet('/fm/class').then((res) => res['data'] is List
-          ? (res['data'] as List).cast<Map<String, dynamic>>()
-          : []);
+      _oneShotGet('/fm/class').then(
+        (res) => res['data'] is List
+            ? (res['data'] as List).cast<Map<String, dynamic>>()
+            : [],
+      );
 
   Future<List<Map<String, dynamic>>> getRadioImages(String fmid) =>
-      _oneShotGet('/fm/image', params: {'fmid': fmid}).then((res) =>
-          res['data'] is List
-              ? (res['data'] as List).cast<Map<String, dynamic>>()
-              : []);
+      _oneShotGet('/fm/image', params: {'fmid': fmid}).then(
+        (res) => res['data'] is List
+            ? (res['data'] as List).cast<Map<String, dynamic>>()
+            : [],
+      );
 
   // ─── 推荐 ───
 
@@ -420,10 +504,7 @@ class MusicService {
     int? isOverplay,
     int? remainSongcnt,
   }) async {
-    final params = <String, dynamic>{
-      'mode': mode,
-      'song_pool_id': songPoolId,
-    };
+    final params = <String, dynamic>{'mode': mode, 'song_pool_id': songPoolId};
     // 以下参数仅当显式传入时才发送（初始请求不传，后续反馈闭环才传）
     if (action != null) params['action'] = action;
     if (isOverplay != null) params['is_overplay'] = isOverplay;
@@ -447,24 +528,31 @@ class MusicService {
   /// API 文档: GET /everyday/history
   /// mode=list 返回历史推荐列表, mode=song 需传 history_name 和 date
   Future<List<Map<String, dynamic>>> getHistoryRecommend() =>
-      _oneShotGet('/everyday/history',
-              params: {'mode': 'list', 'platform': 'android'})
-          .then((res) => res['data'] is List
-              ? (res['data'] as List).cast<Map<String, dynamic>>()
-              : []);
+      _oneShotGet(
+        '/everyday/history',
+        params: {'mode': 'list', 'platform': 'android'},
+      ).then(
+        (res) => res['data'] is List
+            ? (res['data'] as List).cast<Map<String, dynamic>>()
+            : [],
+      );
 
   /// AI 推荐
   Future<List<Map<String, dynamic>>> getAiRecommend() =>
-      _oneShotGet('/ai/recommend').then((res) => res['data'] is List
-          ? (res['data'] as List).cast<Map<String, dynamic>>()
-          : []);
+      _oneShotGet('/ai/recommend').then(
+        (res) => res['data'] is List
+            ? (res['data'] as List).cast<Map<String, dynamic>>()
+            : [],
+      );
 
   // ─── 主题音乐 ───
 
   Future<List<Map<String, dynamic>>> getThemeMusic() =>
-      _oneShotGet('/theme/music').then((res) => res['data'] is List
-          ? (res['data'] as List).cast<Map<String, dynamic>>()
-          : []);
+      _oneShotGet('/theme/music').then(
+        (res) => res['data'] is List
+            ? (res['data'] as List).cast<Map<String, dynamic>>()
+            : [],
+      );
 
   Future<Map<String, dynamic>> getThemeMusicDetail(int id) =>
       _oneShotGet('/theme/music/detail', params: {'id': id});
@@ -474,21 +562,29 @@ class MusicService {
   Future<List<Map<String, dynamic>>> getUserHistoryRank() =>
       user.getUserHistoryRank();
 
-  Future<List<Map<String, dynamic>>> getArtistNewSongs(int artistId,
-          {int page = 1, int pageSize = 200}) =>
-      _oneShotGet('/artist/follow/newsongs',
-              params: {'id': artistId, 'page': page, 'pagesize': pageSize})
-          .then((res) => res['data'] is List
-              ? (res['data'] as List).cast<Map<String, dynamic>>()
-              : []);
+  Future<List<Map<String, dynamic>>> getArtistNewSongs(
+    int artistId, {
+    int page = 1,
+    int pageSize = 200,
+  }) =>
+      _oneShotGet(
+        '/artist/follow/newsongs',
+        params: {'id': artistId, 'page': page, 'pagesize': pageSize},
+      ).then(
+        (res) => res['data'] is List
+            ? (res['data'] as List).cast<Map<String, dynamic>>()
+            : [],
+      );
 
   // ─── 内部辅助 ───
 
   /// 认证信息已由 ApiClient._AuthInterceptor 自动注入 Authorization 头
-  Future<Map<String, dynamic>> _oneShotGet(String path,
-      {Map<String, dynamic>? params,
-      bool withAuth = true,
-      bool silent = false}) async {
+  Future<Map<String, dynamic>> _oneShotGet(
+    String path, {
+    Map<String, dynamic>? params,
+    bool withAuth = true,
+    bool silent = false,
+  }) async {
     final client = ApiClient.instance;
     final extra = <String, dynamic>{};
     if (!withAuth) extra['noAuth'] = true;
@@ -499,8 +595,12 @@ class MusicService {
   }
 
   /// Raw search helper for endpoints that haven't been fully typed yet
-  Future<List<Map<String, dynamic>>> _searchRaw(String keyword, String type,
-      {int limit = 30, int offset = 0}) async {
+  Future<List<Map<String, dynamic>>> _searchRaw(
+    String keyword,
+    String type, {
+    int limit = 30,
+    int offset = 0,
+  }) async {
     final params = <String, dynamic>{
       'keywords': keyword,
       'page': (offset ~/ limit) + 1,

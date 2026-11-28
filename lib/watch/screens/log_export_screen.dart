@@ -98,25 +98,20 @@ class _LogLocation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final privateApp = RegExp(
-      r'^/data/(?:user(?:_de)?/\d+|data)/([\w.]+)/',
-    ).firstMatch(path);
     return WatchFlowPage(
       title: '保存位置',
+      symbol: Icon(
+        Icons.folder_outlined,
+        color: Theme.of(context).colorScheme.primary,
+      ),
       children: [
         SelectableText(path),
-        const SizedBox(height: 10),
-        if (privateApp == null) ...[
-          const Text('用 USB 或无线调试连接手表后，可用 ADB 取回文件。'),
-          const SizedBox(height: 6),
-          SelectableText('adb pull "$path"'),
-        ] else ...[
-          const Text('文件位于应用私有目录。使用调试版时，可以连接 ADB，把日志保存到电脑。'),
-          const SizedBox(height: 6),
-          SelectableText(
-            'adb exec-out run-as ${privateApp.group(1)} cat "$path" > watch-log.txt',
-          ),
-        ],
+        const SizedBox(height: 8),
+        Text('用甲壳虫取回', style: Theme.of(context).textTheme.titleSmall),
+        const Text('在手表上打开无线调试。手机和手表连接同一网络后，用甲壳虫助手配对手表。'),
+        const Text('在甲壳虫的文件管理里打开上面的目录，导出日志文件。'),
+        Text('用电脑取回', style: Theme.of(context).textTheme.titleSmall),
+        SelectableText('adb pull "$path"'),
       ],
     );
   }

@@ -25,6 +25,7 @@ import 'queue_screen.dart';
 import 'rank_list_screen.dart';
 import 'search_screen.dart';
 import 'settings_screen.dart';
+import 'watch_profile_screen.dart';
 
 void _open(BuildContext context, Widget screen) =>
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen));
@@ -261,8 +262,8 @@ class MeHubPage extends StatelessWidget {
     return _Menu('设备与我', [
       RoundListTile(
         title: auth.isLoggedIn ? (user?.nickname ?? '我的账号') : '登录',
-        subtitle: auth.isLoggedIn && user?.isVipActive == true
-            ? user?.vipLevelDisplay
+        subtitle: auth.isLoggedIn
+            ? '个人信息 · ${auth.membershipBadge ?? '会员状态读取中'}'
             : null,
         leading: auth.isLoggedIn && user?.avatarUrl?.isNotEmpty == true
             ? WatchCoverArt(imageUrl: user!.avatarUrl, size: 28, round: true)
@@ -270,7 +271,7 @@ class MeHubPage extends StatelessWidget {
         onTap: () => _open(
           context,
           auth.isLoggedIn
-              ? const WatchSettingsScreen()
+              ? const WatchProfileScreen()
               : const WatchLoginScreen(),
         ),
       ),

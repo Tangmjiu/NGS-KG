@@ -1,7 +1,7 @@
 name: ngskg_plus
 description: NGS-KG+ - Cross-platform music player based on KuGouMusic API
 publish_to: 'none'
-version: 1.5.9-preview-watch+29
+version: 1.6.0-preview-watch+30
 
 environment:
   sdk: ^3.12.0
@@ -35,7 +35,6 @@ dependencies:
   # Lyrics
   ym_lyric: ^0.0.4
   flutter_lyric: ^3.0.6
-  on_audio_query: ^2.9.0
 
   # Wear OS
   wear_plus: ^1.2.5

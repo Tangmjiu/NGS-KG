@@ -10,7 +10,10 @@ void main() {
         'id': 123,
         'name': 'Test Song',
         'artists': ['Artist A', 'Artist B'],
-        'album': {'name': 'Test Album', 'picUrl': 'http://example.com/cover.jpg'},
+        'album': {
+          'name': 'Test Album',
+          'picUrl': 'http://example.com/cover.jpg',
+        },
         'duration': 300,
         'lyricUrl': 'http://example.com/lyric',
       };
@@ -68,11 +71,7 @@ void main() {
     });
 
     test('fromTrackJson handles name without dash', () {
-      final json = {
-        'audio_id': 101,
-        'name': 'Just a Name',
-        'timelen': 180000,
-      };
+      final json = {'audio_id': 101, 'name': 'Just a Name', 'timelen': 180000};
       final song = Song.fromTrackJson(json);
       expect(song.id, 101);
       expect(song.name, 'Just a Name');
@@ -107,17 +106,19 @@ void main() {
       expect(online.isLocal, false);
 
       const local = Song(
-          id: 1,
-          name: 'Test',
-          artists: [],
-          filePath: '/path/to/file.mp3');
+        id: 1,
+        name: 'Test',
+        artists: [],
+        filePath: '/path/to/file.mp3',
+      );
       expect(local.isLocal, true);
 
       const cloud = Song(
-          id: 1,
-          name: 'Test',
-          artists: [],
-          filePath: 'http://example.com/song.mp3');
+        id: 1,
+        name: 'Test',
+        artists: [],
+        filePath: 'http://example.com/song.mp3',
+      );
       expect(cloud.isLocal, true);
     });
 
@@ -243,7 +244,7 @@ void main() {
       expect(user.avatarUrl, 'http://example.com/pic.jpg');
       expect(user.isVipActive, true);
       expect(user.vipType, 6);
-      expect(user.vipLevelDisplay, '豪华VIP');
+      expect(user.vipLevelDisplay, '超级 VIP');
     });
 
     test('vipLevelDisplay returns correct strings', () {
@@ -253,16 +254,17 @@ void main() {
       const musicPack = User(isVip: 1, vipType: 1);
       expect(musicPack.vipLevelDisplay, '付费音乐包');
 
-      const deluxe = User(isVip: 1, vipType: 6);
-      expect(deluxe.vipLevelDisplay, '豪华VIP');
+      const superVip = User(isVip: 1, vipType: 6);
+      expect(superVip.vipLevelDisplay, '超级 VIP');
     });
 
     test('toJson serializes correctly', () {
       const user = User(
-          userId: 1001,
-          nickname: 'Test',
-          avatarUrl: 'http://a.jpg',
-          token: 'tok');
+        userId: 1001,
+        nickname: 'Test',
+        avatarUrl: 'http://a.jpg',
+        token: 'tok',
+      );
       final json = user.toJson();
       expect(json['userId'], 1001);
       expect(json['nickname'], 'Test');

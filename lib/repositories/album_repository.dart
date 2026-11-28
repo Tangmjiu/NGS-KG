@@ -149,6 +149,7 @@ class AlbumRepository extends BaseRepository {
           final json = e as Map<String, dynamic>;
           return Song(
             id: json['audio_id'] as int? ?? json['songid'] as int? ?? 0,
+            mixSongId: SongMapper.readMixSongId(json),
             name: json['songname'] as String? ?? json['audio_name'] as String? ?? '',
             artists: [(json['author_name'] as String? ?? '')],
             albumName: json['album_name'] as String?,

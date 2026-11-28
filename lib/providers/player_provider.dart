@@ -3,6 +3,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' show Color;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show HSLColor;
@@ -17,6 +18,7 @@ import '../utils/logger.dart';
 import '../models/song.dart';
 import '../utils/palette_extractor.dart';
 import '../services/music_service.dart';
+import '../services/network_type_service.dart';
 import '../services/notification_service.dart';
 import '../constants/quality.dart';
 import 'mixins.dart';
@@ -64,6 +66,10 @@ class PlayerProvider extends ChangeNotifier
   Map<int, List<String>> _lyricLangMap = {};
   List<KrcLyricLineModel>? _krcLines;
   int _selectedLyricLang = 0;
+  int _lyricRequestVersion = 0;
+  int _playIntentVersion = 0;
+  bool _disposed = false;
+  bool _restoring = false;
   final bool _showTranslation = true;
   Color? _backgroundColor;
 
@@ -95,11 +101,16 @@ class PlayerProvider extends ChangeNotifier
   static const _keySavedSongArtist = 'playback_saved_song_artist';
   static const _keySavedSongCover = 'playback_saved_song_cover';
   static const _keySavedSongAlbumId = 'playback_saved_song_album_id';
+  static const _legacySavedSongMixId = 'playback_saved_song_mix_id';
+  static const _networkTypeService = NetworkTypeService();
   static const _keySavedPosition = 'playback_saved_position_ms';
   static const _keySavedPlayMode = 'playback_saved_play_mode';
   static const _keySavedQuality = 'playback_saved_quality_level';
   static const _keySavedQueueJson = 'playback_saved_queue_json';
   static const _keySavedQueueIndex = 'playback_saved_queue_index';
+  static const _keyPlaybackSnapshot = 'playback_snapshot_v2';
+  int _saveRevision = 0;
+  Future<void> _saveChain = Future.value();
 
   late final VoidCallback _onPositionChanged;
   late final VoidCallback _onDurationChanged;
@@ -301,7 +312,7 @@ class PlayerProvider extends ChangeNotifier
     _engine.onComplete = _onComplete;
     _onQueueChanged = () {
       notifyListeners();
-      _savePlaybackState();
+      if (!_restoring) unawaited(_savePlaybackState());
     };
     _queue.addListener(_onQueueChanged);
 
@@ -314,8 +325,7 @@ class PlayerProvider extends ChangeNotifier
 
   /// Clears the entire playlist.
   void clearPlaylist() {
-    _queue.setPlaylist([]);
-    notifyListeners();
+    setPlaylist([]);
   }
 
   void clearError() {
@@ -332,7 +342,7 @@ class PlayerProvider extends ChangeNotifier
     String? lyricLine;
     final cl = _lyricController.activeIndexNotifiter.value;
     final model = _lyricController.lyricNotifier.value;
-    if (model != null && cl < model.lines.length) {
+    if (model != null && cl >= 0 && cl < model.lines.length) {
       final line = model.lines[cl].text;
       if (line.isNotEmpty) lyricLine = line;
     }
@@ -365,316 +375,358 @@ class PlayerProvider extends ChangeNotifier
     );
   }
 
+  @visibleForTesting
+  static Map<String, dynamic> serializeSongForPlayback(Song song) => {
+    'id': song.id,
+    'name': song.name,
+    'duration': song.duration,
+    'hash': song.hash ?? '',
+    'artist': song.artistDisplay,
+    'cover': song.albumCoverUrl ?? '',
+    'albumId': song.albumId,
+    'filePath': song.filePath ?? '',
+    'isLocal': song.isLocal,
+    'lyrics': song.lyrics ?? '',
+    'mixSongId': song.mixSongId,
+    'qualities': song.qualities,
+    'offlineKrcPath': song.offlineKrcPath ?? '',
+  };
+
+  @visibleForTesting
+  static Song deserializeSongForPlayback(Map<String, dynamic> json) {
+    final filePath = json['filePath'] as String? ?? '';
+    return Song(
+      id: (json['id'] as num).toInt(),
+      name: json['name'] as String? ?? '',
+      duration: (json['duration'] as num?)?.toInt() ?? 0,
+      artists: (json['artist'] as String? ?? '').split(' / '),
+      albumCoverUrl: (json['cover'] as String?)?.isNotEmpty == true
+          ? json['cover'] as String
+          : null,
+      albumId: (json['albumId'] as num?)?.toInt() ?? 0,
+      hash: (json['hash'] as String?)?.isNotEmpty == true
+          ? json['hash'] as String
+          : null,
+      filePath: json['isLocal'] == true && filePath.isNotEmpty
+          ? filePath
+          : null,
+      lyrics: (json['lyrics'] as String?)?.isNotEmpty == true
+          ? json['lyrics'] as String
+          : null,
+      mixSongId: (json['mixSongId'] as num?)?.toInt(),
+      qualities: _decodeQualities(json['qualities']),
+      offlineKrcPath: (json['offlineKrcPath'] as String?)?.isNotEmpty == true
+          ? json['offlineKrcPath'] as String
+          : null,
+    );
+  }
+
   /// 将当前播放状态持久化到 SharedPreferences（杀进程后恢复用）。
   /// 保存完整队列（上限 200 首）、当前歌曲、进度、模式。
-  Future<void> _savePlaybackState() async {
-    final song = _queue.currentSong;
-    if (song == null) return;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(_keySavedSongId, song.id);
-      await prefs.setString(_keySavedSongName, song.name);
-      await prefs.setString(_keySavedSongHash, song.hash ?? '');
-      await prefs.setString(_keySavedSongArtist, song.artistDisplay);
-      await prefs.setString(_keySavedSongCover, song.albumCoverUrl ?? '');
-      await prefs.setInt(_keySavedSongAlbumId, song.albumId);
-      await prefs.setInt(_keySavedPosition, _position.inMilliseconds);
-      await prefs.setString(_keySavedPlayMode, _queue.playMode.name);
-      await prefs.setInt(_keySavedQuality, _qualityLevel);
-      await prefs.setDouble('playback_saved_speed', _engine.speed);
-      // 保存 filePath 用于本地歌曲恢复
-      await prefs.setString('playback_saved_file_path', song.filePath ?? '');
+  Future<void> _savePlaybackState() {
+    final revision = ++_saveRevision;
+    _saveChain = _saveChain.then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (revision != _saveRevision) return;
+        if (_queue.playlist.isEmpty) {
+          await prefs.remove(_keyPlaybackSnapshot);
+          await prefs.remove(_keySavedSongId);
+          await prefs.remove(_keySavedQueueJson);
+          return;
+        }
+        final index = _queue.currentIndex < 0 ? 0 : _queue.currentIndex;
+        final start = (index - 50).clamp(0, index);
+        final songs = _queue.playlist.skip(start).take(200);
+        await prefs.setString(
+          _keyPlaybackSnapshot,
+          jsonEncode({
+            'queue': songs.map(serializeSongForPlayback).toList(),
+            'index': index - start,
+            'positionMs': _position.inMilliseconds,
+            'mode': _queue.playMode.name,
+            'quality': _qualityLevel,
+            'speed': _engine.speed,
+          }),
+        );
+      } catch (e) {
+        Log.w(
+          'player_provider',
+          'save playback state failed (${e.runtimeType})',
+        );
+      }
+    });
+    return _saveChain;
+  }
 
-      // 序列化完整队列（上限 200 首），包含 filePath 以支持本地歌曲恢复
-      final queueLimit = _queue.playlist.take(200);
-      final queueJson = queueLimit
-          .map(
-            (s) => {
-              'id': s.id,
-              'name': s.name,
-              'hash': s.hash ?? '',
-              'artist': s.artistDisplay,
-              'cover': s.albumCoverUrl ?? '',
-              'albumId': s.albumId,
-              'filePath': s.filePath ?? '',
-              'isLocal': s.isLocal,
-              'lyrics': s.lyrics ?? '',
-            },
-          )
-          .toList();
-      await prefs.setString(_keySavedQueueJson, jsonEncode(queueJson));
-      await prefs.setInt(_keySavedQueueIndex, _queue.currentIndex);
-    } catch (_) {}
+  static Map<String, String>? _decodeQualities(Object? raw) {
+    try {
+      final Object? value = raw is String ? jsonDecode(raw) : raw;
+      if (value is! Map) return null;
+      return value.map<String, String>(
+        (key, item) => MapEntry(key.toString(), item.toString()),
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 从 SharedPreferences 恢复播放状态。
   /// 仅供初始化时调用，不自动播放 —— 只让 Mini Bar 显示上次的歌曲。
   Future<void> restorePlaybackState() async {
+    final intent = _playIntentVersion;
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (_disposed || intent != _playIntentVersion || currentSong != null) {
+        return;
+      }
+      final snapshot = prefs.getString(_keyPlaybackSnapshot);
+      if (snapshot != null) {
+        final state = jsonDecode(snapshot) as Map<String, dynamic>;
+        final songs = (state['queue'] as List<dynamic>)
+            .whereType<Map<String, dynamic>>()
+            .map(deserializeSongForPlayback)
+            .toList();
+        _restoreQueue(
+          songs,
+          index: state['index'] as int? ?? 0,
+          positionMs: state['positionMs'] as int? ?? 0,
+          mode: state['mode'] as String?,
+          quality: state['quality'] as int? ?? 0,
+          speed: (state['speed'] as num?)?.toDouble(),
+        );
+        return;
+      }
+
       final songId = prefs.getInt(_keySavedSongId);
       if (songId == null) return;
-      final songName = prefs.getString(_keySavedSongName) ?? '';
-      final songHash = prefs.getString(_keySavedSongHash) ?? '';
-      final songArtist = prefs.getString(_keySavedSongArtist) ?? '';
-      final songCover = prefs.getString(_keySavedSongCover) ?? '';
-      final songAlbumId = prefs.getInt(_keySavedSongAlbumId) ?? 0;
-      final positionMs = prefs.getInt(_keySavedPosition) ?? 0;
-      final modeName = prefs.getString(_keySavedPlayMode) ?? 'sequential';
-      final quality = prefs.getInt(_keySavedQuality) ?? 0;
-
-      // 尝试恢复完整队列
-      final queueJsonStr = prefs.getString(_keySavedQueueJson);
-      final savedIndex = prefs.getInt(_keySavedQueueIndex) ?? 0;
-      List<Song> restoreSongs;
-      if (queueJsonStr != null && queueJsonStr.isNotEmpty) {
-        final list = jsonDecode(queueJsonStr) as List<dynamic>;
-        restoreSongs = list.map((e) {
-          final m = e as Map<String, dynamic>;
-          final isLocal = m['isLocal'] == true;
-          final filePath = m['filePath'] as String? ?? '';
-          return Song(
-            id: m['id'] as int,
-            name: m['name'] as String? ?? '',
-            artists: (m['artist'] as String? ?? '').split(' / '),
-            albumCoverUrl:
-                (m['cover'] is String && (m['cover'] as String).isNotEmpty)
-                ? m['cover'] as String
-                : null,
-            albumId: (m['albumId'] as num?)?.toInt() ?? 0,
-            hash: (m['hash'] is String && (m['hash'] as String).isNotEmpty)
-                ? m['hash'] as String
-                : null,
-            filePath: isLocal && filePath.isNotEmpty ? filePath : null,
-            lyrics: m['lyrics'] as String?,
-          );
-        }).toList();
-      } else {
-        // 无完整队列数据，降级为仅当前歌曲（旧版本兼容）
-        // 单曲降级：从当前歌曲持久化数据中读取 filePath
-        final savedFp = prefs.getString('playback_saved_file_path') ?? '';
-        final isLocal = savedFp.isNotEmpty;
-        restoreSongs = [
-          Song(
-            id: songId,
-            name: songName,
-            artists: songArtist.split(' / '),
-            albumCoverUrl: songCover.isNotEmpty ? songCover : null,
-            albumId: songAlbumId,
-            hash: songHash.isNotEmpty ? songHash : null,
-            filePath: isLocal ? savedFp : null,
-          ),
-        ];
+      final queueJson = prefs.getString(_keySavedQueueJson);
+      final songs = queueJson == null || queueJson.isEmpty
+          ? <Song>[]
+          : (jsonDecode(queueJson) as List<dynamic>)
+                .whereType<Map<String, dynamic>>()
+                .map(deserializeSongForPlayback)
+                .toList();
+      if (songs.isEmpty) {
+        // 兼容旧版只保存当前歌曲的格式。
+        final path = prefs.getString('playback_saved_file_path');
+        songs.add(
+          deserializeSongForPlayback({
+            'id': songId,
+            'name': prefs.getString(_keySavedSongName),
+            'artist': prefs.getString(_keySavedSongArtist),
+            'hash': prefs.getString(_keySavedSongHash),
+            'cover': prefs.getString(_keySavedSongCover),
+            'albumId': prefs.getInt(_keySavedSongAlbumId),
+            'mixSongId': prefs.getInt(_legacySavedSongMixId),
+            'filePath': path,
+            'isLocal': path?.isNotEmpty == true,
+          }),
+        );
       }
-
-      final validIndex = savedIndex.clamp(0, restoreSongs.length - 1);
-      _queue.setPlaylist(restoreSongs, startIndex: validIndex);
-      _qualityLevel = quality;
-      _engine.qualityLevel = quality;
-      _position = Duration(milliseconds: positionMs);
-      // 恢复播放模式
-      final mode = PlayMode.values.where((m) => m.name == modeName).firstOrNull;
-      if (mode != null) _queue.setPlayMode(mode);
-      // 应用音质设置 & uploadHistory 开关（覆盖引擎默认值）
-      _applyQualityFromSettings();
-      // 恢复播放速度
-      final savedSpeed = prefs.getDouble('playback_saved_speed');
-      if (savedSpeed != null && savedSpeed > 0) {
-        _engine.setSpeed(savedSpeed);
-      }
-      notifyListeners();
-    } catch (_) {}
+      _restoreQueue(
+        songs,
+        index: prefs.getInt(_keySavedQueueIndex) ?? 0,
+        positionMs: prefs.getInt(_keySavedPosition) ?? 0,
+        mode: prefs.getString(_keySavedPlayMode),
+        quality: prefs.getInt(_keySavedQuality) ?? 0,
+        speed: prefs.getDouble('playback_saved_speed'),
+      );
+    } catch (e) {
+      Log.w(
+        'player_provider',
+        'playback state restore failed (${e.runtimeType})',
+      );
+    } finally {
+      _restoring = false;
+    }
   }
 
-  /// 应用音质设置后直接调用引擎播放（用于自动切歌等非用户触发的播放）
-  void _enginePlayWithQuality(Song? song, {int? version}) {
-    final s = song ?? _queue.currentSong;
-    if (s == null) return;
-    _applyQualityFromSettings();
-    _engine.play(
-      s,
-      version: version ?? _engine.currentVersion,
-      effectKey: _effectKey,
-    );
+  void _restoreQueue(
+    List<Song> songs, {
+    required int index,
+    required int positionMs,
+    required String? mode,
+    required int quality,
+    required double? speed,
+  }) {
+    if (songs.isEmpty) return;
+    _restoring = true;
+    _queue.setPlaylist(songs, startIndex: index.clamp(0, songs.length - 1));
+    _qualityLevel = quality.clamp(0, Quality.levels.length - 1);
+    _engine.qualityLevel = _qualityLevel;
+    _position = Duration(milliseconds: positionMs);
+    final playMode = PlayMode.values
+        .where((value) => value.name == mode)
+        .firstOrNull;
+    if (playMode != null) _queue.setPlayMode(playMode);
+    final restored = currentSong;
+    if (restored != null) {
+      _duration = Duration(seconds: restored.duration);
+      _prepareLyrics(restored);
+      _lyricController.setProgress(_position);
+    }
+    if (speed != null && speed > 0) _engine.setSpeed(speed);
+    notifyListeners();
   }
 
   void _onComplete() {
-    if (!_engine.isCompleting.value) return;
-    // 重入保护：极短歌曲或异步回调可能触发多次
-    if (_handlingComplete) return;
-    _handlingComplete = true;
-    final current = _queue.currentSong;
-    if (current == null) {
-      _handlingComplete = false;
+    if (!_engine.isCompleting.value || _handlingComplete) return;
+    final song = _queue.currentSong;
+    if (song == null) return;
+    if (_queue.type == QueueType.fm) {
+      _fmPlaybackUpdateCallback?.call(song, playtime: song.duration);
+    }
+    if (_queue.playMode == PlayMode.repeatOne) {
+      _engine.isCompleting.value = false;
+      unawaited(_engine.seekAndPlay(Duration.zero));
       return;
     }
-    // FM 模式：上报歌曲播放完成反馈（完整播完）
-    if (_queue.type == QueueType.fm) {
-      _fmPlaybackUpdateCallback?.call(current, playtime: current.duration);
-      debugPrint(
-        '[FM] _onComplete: idx=${_queue.currentIndex}/${_queue.playlist.length}'
-        ' hasEndProvider=${_queue.playlistEndProvider != null}'
-        ' song=${current.name}',
-      );
-    }
-    switch (_queue.playMode) {
-      case PlayMode.repeatOne:
-        _engine.isCompleting.value = false;
-        _engine.seekAndPlay(Duration.zero);
-        _handlingComplete = false;
-        return; // 不切歌，无需通知
-      case PlayMode.shuffle:
-        final idx = _queue.nextIndex();
-        if (idx == null) {
-          _handlingComplete = false;
-          return;
-        }
-        _engine.resetForNewSong();
-        _queue.playIndex(idx);
-        _enginePlayWithQuality(_queue.currentSong ?? current);
-        break;
-      case PlayMode.sequential:
-        if (_queue.currentIndex + 1 < _queue.playlist.length) {
-          _engine.resetForNewSong();
-          _queue.playIndex(_queue.currentIndex + 1);
-          _enginePlayWithQuality(_queue.currentSong ?? current);
-        } else if (_queue.playlistEndProvider != null) {
-          _loadMoreAndContinue();
-          return;
-        } else {
-          _engine.resetForNewSong();
-          _queue.playIndex(0);
-          _enginePlayWithQuality(_queue.currentSong ?? current);
-        }
-        break;
-      case PlayMode.radio:
-        if (_queue.currentIndex + 1 < _queue.playlist.length) {
-          _engine.resetForNewSong();
-          _queue.playIndex(_queue.currentIndex + 1);
-          _enginePlayWithQuality(_queue.currentSong ?? current);
-        } else {
-          _loadMoreAndContinue();
-          return;
-        }
-        break;
-    }
-    _handlingComplete = false;
-    // 通知 UI 更新歌词、封面等信息
-    _lyricController.loadLyricModel(LyricModel(lines: []));
-    _climaxMs = null;
-    _isPlaying = true;
-    // 加载新歌的嵌入歌词
-    final nextSong = _queue.currentSong;
-    if (nextSong != null) _loadEmbeddedLyrics(nextSong);
-    notifyListeners();
+    playNext();
   }
 
   Future<void> _loadMoreAndContinue() async {
     if (_queue.isLoadingMore) return;
+    final intent = _playIntentVersion;
+    _handlingComplete = true;
     _queue.setLoadingMore(true);
-    _isLoading = true;
-    notifyListeners();
-    debugPrint('[FM] _loadMoreAndContinue: START type=${_queue.type}');
     try {
       final moreSongs = await _queue.playlistEndProvider?.call() ?? [];
-      debugPrint(
-        '[FM] _loadMoreAndContinue: got ${moreSongs.length} songs,'
-        ' queueLen=${_queue.playlist.length} curIdx=${_queue.currentIndex}',
-      );
+      if (_disposed || intent != _playIntentVersion) return;
       if (moreSongs.isNotEmpty) {
         _queue.append(moreSongs);
-        _queue.setLoadingMore(false);
-        _engine.resetForNewSong();
-        _queue.playIndex(_queue.currentIndex + 1);
-        final next = _queue.currentSong;
-        if (next != null) {
-          _enginePlayWithQuality(next);
-          _handlingComplete = false;
-          return;
-        }
+        unawaited(playIndex(_queue.currentIndex + 1));
       }
-    } catch (e, s) {
-      Log.e('player_provider', 'loadMore error', e, s);
+    } catch (e) {
+      if (!_disposed && intent == _playIntentVersion) {
+        Log.w('player_provider', 'load next songs failed (${e.runtimeType})');
+      }
+    } finally {
+      if (!_disposed) {
+        _queue.setLoadingMore(false);
+        _handlingComplete = false;
+      }
     }
-    _queue.setLoadingMore(false);
-    _isLoading = false;
-    _handlingComplete = false;
-    _updateNotification();
-    notifyListeners();
   }
 
-  /// 获取当前网络应是 WiFi 还是蜂窝，用于选择对应的音质设置。
-  bool get _isWifi {
-    // connectivity_plus 6.x checkConnectivity 返回 Future，同步调用无效
-    // 降级为返回 true（WiFi），避免类型强转崩溃
-    return true;
+  static bool _isOfflineSong(Song song) {
+    final path = song.filePath;
+    if (path == null || path.isEmpty) return false;
+    final scheme = Uri.tryParse(path)?.scheme;
+    return scheme != 'http' && scheme != 'https';
   }
 
-  /// 播放前根据 AudioSettingsProvider 设置目标音质
-  void _applyQualityFromSettings() {
+  Future<bool> _applyQualityFromSettings(Song song, int version) async {
     final settings = _audioSettings;
-    if (settings == null) return;
-    final maxKey = settings.getEffectiveQuality(_isWifi);
-    final idx = Song.qualityKeys.indexOf(maxKey);
-    if (idx >= 0 && idx != _qualityLevel) {
-      _qualityLevel = idx;
-      _engine.qualityLevel = idx;
+    if (settings == null) return true;
+    if (song.filePath?.isNotEmpty != true) {
+      final network = await _networkTypeService.getActiveNetworkType();
+      if (version != _engine.currentVersion) return false;
+      final quality = settings.getEffectiveQualityForNetwork(network);
+      _qualityLevel = Quality.levels.indexOf(quality);
+      _engine.qualityLevel = _qualityLevel;
+      Log.d(
+        'player_provider',
+        'play request=$version network=${network.name} quality=$quality',
+      );
     }
-    // 同步上传开关到引擎
-    _engine.uploadHistory = settings.uploadHistory;
-    // 同步淡入设置到引擎
     _engine.crossfadeMs = settings.crossfadeEnabled ? settings.crossfadeMs : 0;
+    return true;
   }
 
   Future<void> playIndex(int index) async {
     if (index < 0 || index >= _queue.playlist.length) return;
     _queue.playIndex(index);
-    // Reset state for new song
-    _engine.clearError();
-    _lyricController.loadLyricModel(LyricModel(lines: []));
-    _climaxMs = null;
-    _lastNotifLyricIdx = -1;
-    final current = _queue.currentSong;
-    if (current == null) return;
-    // Load embedded lyrics (metadata/companion .lrc) immediately
-    _loadEmbeddedLyrics(current);
-    // 在线歌曲：异步获取歌词（不阻塞播放）
-    _fetchOnlineLyrics(current);
-    _applyQualityFromSettings();
-    _engine.resetForNewSong();
-    _isPlaying = true; // ← 立即标记，UI 及时响应
-    notifyListeners();
-    final version = _engine.currentVersion;
-    await _engine.play(current, version: version, effectKey: _effectKey);
-    _updateNotification();
-    // Extract palette from album art (supports both network and file:// URIs)
-    _extractPaletteFromCover(current);
-    // 异步查询高潮时间（不阻塞播放，失败静默）
-    _fetchClimax(current);
-    // Upload play history via new API
-    if (current.mixSongId != null) {
-      _musicService.uploadMixPlayHistory(current.mixSongId.toString());
-    }
-    // FM 模式：上报歌曲开始播放，让 API 获知当前上下文
-    if (_queue.type == QueueType.fm) {
-      _fmPlaybackUpdateCallback?.call(current, playtime: 0);
-    }
-    notifyListeners();
+    final song = _queue.currentSong;
+    if (song != null) await _startSong(song);
   }
 
-  /// Load embedded lyrics (song.lyrics) into the lyric controller.
-  /// Supports both LRC format and plain text.
-  void _loadEmbeddedLyrics(Song song) {
-    if (song.lyrics == null || song.lyrics!.isEmpty) return;
-    final text = song.lyrics!;
-    if (RegExp(r'^\s*\[\d{2}:\d{2}').hasMatch(text)) {
+  Future<void> _startSong(Song song, {Duration? initialPosition}) async {
+    final intent = ++_playIntentVersion;
+    _engine.resetForNewSong();
+    final version = _engine.currentVersion;
+    _position = initialPosition ?? Duration.zero;
+    _duration = Duration(seconds: song.duration);
+    _climaxMs = null;
+    _lastNotifLyricIdx = -1;
+    _palette = null;
+    _cachedPaletteColors = null;
+    _backgroundColor = null;
+    final lyricVersion = _prepareLyrics(song);
+    notifyListeners();
+
+    if (!await _applyQualityFromSettings(song, version) ||
+        !_isCurrentIntent(song, intent) ||
+        version != _engine.currentVersion) {
+      return;
+    }
+    final started = await _engine.play(
+      song,
+      version: version,
+      effectKey: _effectKey,
+      initialPosition: initialPosition,
+    );
+    if (!_isCurrentIntent(song, intent) || version != _engine.currentVersion) {
+      return;
+    }
+    notifyListeners();
+    _updateNotification();
+    if (!started) return;
+    unawaited(_extractPaletteFromCover(song, intent));
+    if (!_isOfflineSong(song)) {
+      unawaited(_fetchOnlineLyrics(song, lyricVersion));
+      unawaited(_fetchClimax(song, intent));
+      final mixId = song.mixSongId;
+      if (mixId != null &&
+          mixId > 0 &&
+          (_audioSettings?.uploadHistory ?? true)) {
+        unawaited(_musicService.uploadMixPlayHistory(mixId.toString()));
+      }
+    }
+    if (_queue.type == QueueType.fm) {
+      _fmPlaybackUpdateCallback?.call(song, playtime: 0);
+    }
+  }
+
+  bool _isCurrentIntent(Song song, int intent) =>
+      !_disposed &&
+      intent == _playIntentVersion &&
+      identical(song, currentSong);
+
+  bool _isCurrentLyric(Song song, int version) =>
+      !_disposed &&
+      version == _lyricRequestVersion &&
+      identical(song, currentSong);
+
+  int _prepareLyrics(Song song) {
+    final version = ++_lyricRequestVersion;
+    _lyricLangMap = {};
+    _krcLines = null;
+    _selectedLyricLang = 0;
+    _lyricController.loadLyricModel(LyricModel(lines: []));
+    final embedded = song.lyrics;
+    if (embedded != null && embedded.isNotEmpty) _loadLyricText(embedded);
+    final krcPath = song.offlineKrcPath;
+    if (_isOfflineSong(song) && krcPath != null && krcPath.isNotEmpty) {
+      unawaited(_loadOfflineKrc(song, krcPath, version));
+    }
+    return version;
+  }
+
+  static final _timedLyricPattern = RegExp(
+    r'^\s*\[\d+:\d{2}(?:[.:]\d+)?\]',
+    multiLine: true,
+  );
+
+  void _loadLyricText(String text) {
+    if (_timedLyricPattern.hasMatch(text)) {
       _lyricController.loadLyric(text);
     } else {
-      // 纯文本：每行作为一行歌词
       final lines = text
           .split(RegExp(r'[\r\n]+'))
-          .where((l) => l.trim().isNotEmpty)
-          .map((l) => LyricLine(start: Duration.zero, text: l.trim()))
+          .map((line) => line.trim())
+          .where((line) => line.isNotEmpty)
+          .map((line) => LyricLine(start: Duration.zero, text: line))
           .toList();
       if (lines.isNotEmpty) {
         _lyricController.loadLyricModel(LyricModel(lines: lines));
@@ -682,116 +734,112 @@ class PlayerProvider extends ChangeNotifier
     }
   }
 
-  /// 异步获取歌曲高潮开始时间并更新到 Song 模型
-  Future<void> _fetchClimax(Song song) async {
-    final hash = song.hash;
-    if (hash == null || hash.isEmpty) return;
-    final ms = await _musicService.getSongClimax(hash);
-    _climaxMs = ms;
-    notifyListeners();
+  Future<void> _loadOfflineKrc(Song song, String path, int version) async {
+    try {
+      final uri = Uri.tryParse(path);
+      final file = uri?.isScheme('file') == true
+          ? File.fromUri(uri!)
+          : File(path);
+      final bytes = await file.readAsBytes();
+      if (!_isCurrentLyric(song, version)) return;
+      if (_loadKrc(bytes)) notifyListeners();
+    } catch (e) {
+      if (_isCurrentLyric(song, version)) {
+        Log.w('player_provider', 'offline KRC read failed (${e.runtimeType})');
+      }
+    }
   }
 
-  /// 在线歌词加载：用 hash 搜索歌词，获取 LRC 文本并加载到 LyricController。
-  ///
-  /// 流程：searchLyricByHash → 取 lyricId + accesskey → fetchLyricContent(decode=true)
-  /// 如果嵌入歌词已存在则跳过（本地文件优先）。
-  /// 在线歌词加载（移植自安卓端）：KRC 优先 + LRC 降级。
-  ///
-  /// 流程：searchLyricByHash → fetchKrcContent → KrcLyricUtil.parseLyrics
-  /// KRC 失败时降级到 fetchLyricContent + utf8.decode(base64Decode)
-  Future<void> _fetchOnlineLyrics(Song song) async {
-    if (song.lyrics != null && song.lyrics!.isNotEmpty) return;
+  Future<void> _fetchClimax(Song song, int intent) async {
     final hash = song.hash;
     if (hash == null || hash.isEmpty) return;
+    try {
+      final ms = await _musicService.getSongClimax(hash);
+      if (!_isCurrentIntent(song, intent)) return;
+      _climaxMs = ms;
+      notifyListeners();
+    } catch (e) {
+      if (_isCurrentIntent(song, intent)) {
+        Log.d('player_provider', 'climax unavailable (${e.runtimeType})');
+      }
+    }
+  }
 
+  Future<void> _fetchOnlineLyrics(Song song, int version) async {
+    if (_isOfflineSong(song) || song.lyrics?.isNotEmpty == true) return;
+    final hash = song.hash;
+    if (hash == null || hash.isEmpty) return;
     try {
       final searchRes = await _musicService.searchLyricByHash(
         hash,
         keywords: song.name,
       );
+      if (!_isCurrentLyric(song, version)) return;
       final data = searchRes['data'] as Map<String, dynamic>? ?? searchRes;
       final candidates = data['candidates'] as List<dynamic>? ?? [];
       if (candidates.isEmpty) return;
-
-      final c = candidates[0] as Map<String, dynamic>;
-      final id = int.tryParse(c['id'].toString());
-      final key = c['accesskey'] as String? ?? '';
+      final candidate = candidates.first as Map<String, dynamic>;
+      final id = int.tryParse(candidate['id'].toString());
+      final key = candidate['accesskey'] as String? ?? '';
       if (id == null || key.isEmpty) return;
 
-      // 优先 KRC（带逐字时间轴 + 翻译）
-      final krcBytes = await _musicService.fetchKrcContent(id, key);
-      if (krcBytes.isNotEmpty) {
-        try {
-          final krcModel = KrcLyricUtil.parseLyrics(krcBytes);
-          if (krcModel.krcLyricList.isEmpty) throw 'empty krc';
-
-          // 解析翻译语言
-          _lyricLangMap = {};
-          if (krcModel.lyricTag.language != null &&
-              krcModel.lyricTag.language!.isNotEmpty) {
-            try {
-              final langJson = jsonDecode(
-                utf8.decode(base64Decode(krcModel.lyricTag.language!)),
-              );
-              final krcLang = KrcLanguage.fromJson(langJson);
-              for (final content in krcLang.content) {
-                _lyricLangMap[content.language] = content.lyricContent
-                    .map((words) => words.join())
-                    .toList();
-              }
-            } catch (e, s) {
-              Log.e('player_provider', 'krc lang parse error', e, s);
-            }
-          }
-
-          _krcLines = krcModel.krcLyricList;
-          _selectedLyricLang = _lyricLangMap.keys.contains(0)
-              ? 0
-              : (_lyricLangMap.keys.firstOrNull ?? 0);
-
-          final transMap = _buildTransMap(_selectedLyricLang);
-          final lyricLines = _buildLyricLines(krcModel.krcLyricList, transMap);
-
-          if (hash == _queue.currentSong?.hash) {
-            _lyricController.loadLyricModel(LyricModel(lines: lyricLines));
-          }
-          Log.i(
-            'player_provider',
-            'KRC 歌词加载成功: ${song.name} (${lyricLines.length} 行)',
-          );
-          return;
-        } catch (e, s) {
-          Log.e('player_provider', 'krc parse error', e, s);
-        }
+      try {
+        final bytes = await _musicService.fetchKrcContent(id, key);
+        if (!_isCurrentLyric(song, version)) return;
+        if (_loadKrc(bytes)) return;
+      } catch (e) {
+        if (!_isCurrentLyric(song, version)) return;
+        Log.d('player_provider', 'online KRC unavailable (${e.runtimeType})');
       }
+      final text = await _musicService.fetchLyricContent(id, key);
+      if (!_isCurrentLyric(song, version) || text.isEmpty) return;
+      _loadLyricText(text);
+    } catch (e) {
+      if (_isCurrentLyric(song, version)) {
+        Log.w(
+          'player_provider',
+          'online lyrics unavailable (${e.runtimeType})',
+        );
+      }
+    }
+  }
 
-      // 降级 LRC
-      final rawContent = await _musicService.fetchLyricContent(id, key);
-      if (rawContent.isNotEmpty) {
-        String decoded;
+  bool _loadKrc(Uint8List bytes) {
+    if (bytes.isEmpty) return false;
+    try {
+      final model = KrcLyricUtil.parseLyrics(bytes);
+      if (model.krcLyricList.isEmpty) return false;
+      final languages = <int, List<String>>{};
+      final language = model.lyricTag.language;
+      if (language != null && language.isNotEmpty) {
         try {
-          decoded = utf8.decode(base64Decode(rawContent));
-        } catch (_) {
-          decoded = rawContent;
-        }
-        if (hash == _queue.currentSong?.hash) {
-          if (RegExp(r'^\s*\[\d{2}:\d{2}').hasMatch(decoded)) {
-            _lyricController.loadLyric(decoded);
-          } else {
-            final lines = decoded
-                .split(RegExp(r'[\r\n]+'))
-                .where((l) => l.trim().isNotEmpty)
-                .map((l) => LyricLine(start: Duration.zero, text: l.trim()))
+          final json = jsonDecode(utf8.decode(base64Decode(language)));
+          final parsed = KrcLanguage.fromJson(json);
+          for (final content in parsed.content) {
+            languages[content.language] = content.lyricContent
+                .map((words) => words.join())
                 .toList();
-            if (lines.isNotEmpty) {
-              _lyricController.loadLyricModel(LyricModel(lines: lines));
-            }
           }
+        } catch (e) {
+          Log.d(
+            'player_provider',
+            'KRC translation unavailable (${e.runtimeType})',
+          );
         }
-        Log.i('player_provider', 'LRC 歌词加载成功: ${song.name}');
       }
-    } catch (e, s) {
-      Log.e('player_provider', 'lyric load error: ${song.name}', e, s);
+      _lyricLangMap = languages;
+      _krcLines = model.krcLyricList;
+      _selectedLyricLang = languages.containsKey(0)
+          ? 0
+          : languages.keys.firstOrNull ?? 0;
+      final translations = _buildTransMap(_selectedLyricLang);
+      final lines = _buildLyricLines(model.krcLyricList, translations);
+      if (lines.isEmpty) return false;
+      _lyricController.loadLyricModel(LyricModel(lines: lines));
+      return true;
+    } catch (e) {
+      Log.d('player_provider', 'KRC parse failed (${e.runtimeType})');
+      return false;
     }
   }
 
@@ -859,7 +907,20 @@ class PlayerProvider extends ChangeNotifier
     _queue.playlistEndProvider = null;
     _engine.clearError();
     if (playlist != null) {
-      final idx = playlist.indexWhere((s) => s.id == song.id);
+      final idx = playlist.indexWhere((candidate) {
+        if (candidate.isLocal || song.isLocal) {
+          return candidate.isLocal &&
+              song.isLocal &&
+              candidate.filePath == song.filePath;
+        }
+        if (song.mixSongId != null && song.mixSongId! > 0) {
+          return candidate.mixSongId == song.mixSongId;
+        }
+        if (song.hash?.isNotEmpty == true) {
+          return candidate.hash?.toLowerCase() == song.hash!.toLowerCase();
+        }
+        return candidate.id == song.id;
+      });
       _queue.setPlaylist(playlist, startIndex: idx < 0 ? 0 : idx);
       if (idx < 0 && playlist.isNotEmpty) {
         _queue.setPlaylist([song]);
@@ -944,22 +1005,23 @@ class PlayerProvider extends ChangeNotifier
   }
 
   Future<void> togglePlayPause() async {
-    final song = _queue.currentSong;
+    final song = currentSong;
     if (song == null) return;
-    if (_isPlaying) {
+    final intent = _playIntentVersion;
+    if (isLoading) {
+      _playIntentVersion++;
+      _engine.resetForNewSong(loading: false);
+    } else if (_isPlaying && !_engine.isCompleting.value) {
       await _engine.pause();
-      _isPlaying = false;
+      if (!_isCurrentIntent(song, intent)) return;
+    } else if (!_engine.hasLoadedSource || _engine.isCompleting.value) {
+      final initial = _engine.isCompleting.value ? Duration.zero : _position;
+      await _startSong(song, initialPosition: initial);
+      return;
     } else {
-      if (_position == Duration.zero || _position >= _duration) {
-        _engine.resetForNewSong();
-        final version = _engine.currentVersion;
-        notifyListeners();
-        await _engine.play(song, version: version, effectKey: _effectKey);
-      } else {
-        _engine.clearError();
-        _isLoading = false;
-        await _engine.togglePlayPause(song);
-      }
+      _engine.clearError();
+      await _engine.resume(song, effectKey: _effectKey);
+      if (!_isCurrentIntent(song, intent)) return;
     }
     notifyListeners();
     _updateNotification();
@@ -998,23 +1060,36 @@ class PlayerProvider extends ChangeNotifier
 
   void setPlaylist(List<Song> songs, {int startIndex = 0}) {
     _queue.setPlaylist(songs, startIndex: startIndex);
+    _playIntentVersion++;
+    _lyricRequestVersion++;
+    _engine.resetForNewSong(loading: false);
     if (songs.isEmpty) {
-      _engine.pause();
+      _position = Duration.zero;
+      _duration = Duration.zero;
+      _climaxMs = null;
+      _palette = null;
+      _cachedPaletteColors = null;
+      _backgroundColor = null;
+      _lyricController.loadLyricModel(LyricModel(lines: []));
       _isPlaying = false;
-      notifyListeners();
+      _isLoading = false;
+      _engine.isPlaying.value = false;
+      _engine.isLoading.value = false;
     }
+    notifyListeners();
   }
 
   void setPlayMode(PlayMode mode) {
     _queue.setPlayMode(mode);
-    notifyListeners();
-    _savePlaybackState();
   }
 
   void removeFromQueue(int index) {
     final wasCurrent = index == _queue.currentIndex;
     _queue.removeAt(index);
-    if (wasCurrent && _queue.playlist.isNotEmpty) {
+    if (!wasCurrent) return;
+    if (_queue.playlist.isEmpty) {
+      clearPlaylist();
+    } else {
       playIndex(_queue.currentIndex);
     }
   }
@@ -1050,8 +1125,7 @@ class PlayerProvider extends ChangeNotifier
   void loadQueue(String name) {
     final songs = _savedQueues[name];
     if (songs == null) return;
-    _queue.setPlaylist(List.from(songs), startIndex: 0);
-    notifyListeners();
+    setPlaylist(List.from(songs), startIndex: 0);
   }
 
   /// 删除已保存的队列
@@ -1106,7 +1180,6 @@ class PlayerProvider extends ChangeNotifier
   Future<void> setQualityIndex(int index) async {
     _qualityLevel = index % Quality.levels.length;
     _engine.qualityLevel = _qualityLevel;
-    _savePlaybackState();
     if (_isPlaying) {
       await playIndex(_queue.currentIndex);
     } else {
@@ -1143,7 +1216,7 @@ class PlayerProvider extends ChangeNotifier
   /// 无缝切换音质（保持播放进度与播放/暂停状态）
   Future<bool> setQuality(String qualityKey) async {
     final song = _queue.currentSong;
-    if (song == null || song.hash == null || song.hash!.isEmpty) return false;
+    if (song == null || _isOfflineSong(song)) return false;
 
     final idx = Quality.levels.indexOf(qualityKey);
     if (idx < 0) return false;
@@ -1160,11 +1233,7 @@ class PlayerProvider extends ChangeNotifier
       effectKey: _effectKey,
     );
 
-    // 切换成功后强制刷新歌词
-    if (success) {
-      _lyricController.loadLyricModel(LyricModel(lines: []));
-    }
-    notifyListeners();
+    if (!_disposed && identical(song, currentSong)) notifyListeners();
     return success;
   }
 
@@ -1204,16 +1273,18 @@ class PlayerProvider extends ChangeNotifier
 
   /// Extracts a color palette from [song]'s cover using its
   /// [Song.coverImageProvider] (handles both network and local file:// URIs).
-  Future<void> _extractPaletteFromCover(Song song) async {
+  Future<void> _extractPaletteFromCover(Song song, int intent) async {
     if (song.albumCoverUrl == null) return;
     try {
       _cachedPaletteColors = null;
       final provider = song.coverImageProvider;
-      _palette = await PaletteExtractor.instance.extractFromProvider(
+      final palette = await PaletteExtractor.instance.extractFromProvider(
         provider,
         song.albumCoverUrl!,
       );
-      _backgroundColor = _palette?.dominant;
+      if (!_isCurrentIntent(song, intent)) return;
+      _palette = palette;
+      _backgroundColor = palette.dominant;
       notifyListeners();
     } catch (_) {
       // Palette extraction is cosmetic — ignore failures.
@@ -1256,6 +1327,7 @@ class PlayerProvider extends ChangeNotifier
 
   @override
   void dispose() {
+    _disposed = true;
     _engine.position.removeListener(_onPositionChanged);
     _engine.duration.removeListener(_onDurationChanged);
     _engine.isLoading.removeListener(_onLoadingChanged);

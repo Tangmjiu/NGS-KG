@@ -21,14 +21,15 @@ class Song {
   final int albumId;
   final int? fileId;
   final String? lyrics; // embedded LRC text (local files with companion .lrc)
+  final String? offlineKrcPath;
   final int? climaxMs; // 歌曲高潮开始时间（毫秒），来自 /song/climax
   final int? mixSongId; // 酷狗 MixSongID，用于播放历史上传等场景
-  final int? artistId;  // 歌手 ID，用于导航到歌手详情
+  final int? artistId; // 歌手 ID，用于导航到歌手详情
   final Uint8List? coverData; // 内嵌封面原始数据（本地音乐用）
   // ─── 私人 FM 扩展字段 ───
-  final String? recDesc;        // FM 推荐理由（如"根据您喜欢的华语流行"）
-  final String? language;       // 语言标签（CN/EN/JP/KR）
-  final String? similarDesc;    // 相似推荐说明（如"和您收藏的XX相似"）
+  final String? recDesc; // FM 推荐理由（如"根据您喜欢的华语流行"）
+  final String? language; // 语言标签（CN/EN/JP/KR）
+  final String? similarDesc; // 相似推荐说明（如"和您收藏的XX相似"）
   final List<Map<String, dynamic>>? relateGoods; // 音质层级数据
 
   const Song({
@@ -45,6 +46,7 @@ class Song {
     this.albumId = 0,
     this.fileId,
     this.lyrics,
+    this.offlineKrcPath,
     this.climaxMs,
     this.mixSongId,
     this.artistId,
@@ -112,7 +114,8 @@ class Song {
     return Song(
       id: json['id'] as int,
       name: json['name'] as String? ?? '',
-      artists: (json['artists'] as List<dynamic>?)
+      artists:
+          (json['artists'] as List<dynamic>?)
               ?.map((e) => e.toString())
               .toList() ??
           [],
@@ -169,7 +172,12 @@ class SongUrl {
         ? (urls.isNotEmpty ? urls[0].toString() : '')
         : (urls as String? ?? '');
     return SongUrl(
-      id: (json['mixsongid'] as int?) ?? (json['audio_id'] as int?) ?? (json['id'] as int?) ?? json['hash']?.hashCode ?? 0,
+      id:
+          (json['mixsongid'] as int?) ??
+          (json['audio_id'] as int?) ??
+          (json['id'] as int?) ??
+          json['hash']?.hashCode ??
+          0,
       url: firstUrl,
       type: json['extName'] as String? ?? 'mp3',
       timeLength: json['timeLength'] as int?,

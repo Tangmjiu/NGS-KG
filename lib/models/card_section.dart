@@ -1,4 +1,5 @@
 import 'song.dart';
+import 'song_mapper.dart';
 
 class CardSection {
   final String recDesc;
@@ -28,6 +29,7 @@ class CardSection {
         final rawDuration = ((j['time_length'] ?? j['timelength'] ?? 0) as num).toInt();
         return Song(
           id: rawId is int ? rawId : int.tryParse(rawId.toString()) ?? 0,
+          mixSongId: SongMapper.readMixSongId(j),
           name: rawName,
           artists: [rawArtist],
           albumName: (j['album_name'] as String?) ?? (j['albumname'] as String?),

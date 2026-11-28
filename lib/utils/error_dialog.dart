@@ -33,7 +33,7 @@ void showErrorDialog({
 }) {
   final context = app.navKey.currentContext;
   if (context == null) return;
-  final login = showLogin || errorCode == 'API 20010' || errorCode == '20010';
+  final login = showLogin;
   final heading = login ? '请重新登录' : _mask(title);
   final reason = _mask(message).trim();
   final code = errorCode == null ? null : _mask(errorCode);

@@ -15,7 +15,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ngskg_plus/models/song.dart';
+import 'package:ngskg_plus/repositories/comment_repository.dart';
+import 'package:ngskg_plus/services/download_manager_service.dart';
+import 'package:ngskg_plus/services/song_comments_service.dart';
 import 'package:ngskg_plus/utils/navigation.dart';
+import 'package:ngskg_plus/watch/screens/downloaded_tracks_screen.dart';
+import 'package:ngskg_plus/watch/screens/song_comments_screen.dart';
+import 'package:ngskg_plus/watch/screens/watch_profile_screen.dart';
+import 'package:provider/provider.dart';
 import 'package:ngskg_plus/watch/app.dart';
 import 'package:ngskg_plus/watch/screens/audio_output_screen.dart';
 import 'package:ngskg_plus/watch/screens/fm_screen.dart';
@@ -404,7 +412,10 @@ void main() {
       await g.open(const WatchLikedSongsScreen());
       await g.shot('liked', find.text(gallerySongs.first.name));
       await g.open(const WatchLocalMusicScreen());
-      await g.shot('local', find.text('林间'));
+      await g.shot('local', find.text('手表本地音乐'));
+      await g.tester.scrollUntilVisible(find.text('林间'), 44);
+      await g.frames();
+      await g.shot('local-library', find.text('林间'));
       await g.tap(find.text('林间'));
       expect(g.data.player.currentSong!.filePath, '/fixture/forest.flac');
       await g.open(const WatchQueueScreen());
@@ -416,10 +427,15 @@ void main() {
       await g.shot('queue-empty', find.text('播放队列为空'));
       g.data.local.songs = [];
       await g.open(const WatchLocalMusicScreen());
-      await g.shot('local-empty', find.text('手表里还没有音乐'));
+      await g.shot('local-empty', find.text('暂无下载'));
+      await g.tester.scrollUntilVisible(find.text('手表里还没有音乐'), 44);
+      await g.frames();
+      await g.shot('local-empty-library', find.text('手表里还没有音乐'));
       g.data.local.isScanning = true;
       await g.open(const WatchLocalMusicScreen());
-      await g.shot('local-scanning', find.byType(CircularProgressIndicator));
+      await g.tester.scrollUntilVisible(find.text('正在扫描手表'), 44);
+      await g.frames();
+      await g.shot('local-scanning', find.text('正在扫描手表'));
       g.data.likes.likedSongs.clear();
       await g.open(const WatchLikedSongsScreen());
       await g.shot('liked-empty', find.text('还没有收藏歌曲'));
@@ -460,6 +476,50 @@ void main() {
       expect(find.text('潮声'), findsOneWidget);
     });
 
+    scenario('个人资料、评论、蜂窝音质与下载', (g) async {
+      await g.open(const MeHubPage());
+      await g.tap(find.text('小夜'));
+      expect(find.byType(WatchProfileScreen), findsOneWidget);
+      await g.shot('profile', find.text('个人信息'));
+      await g.tester.scrollUntilVisible(find.text('概念版 VIP'), 48);
+      await g.frames();
+      await g.shot('profile-vip', find.text('概念版 VIP'));
+
+      await g.open(const WatchCellularQualityScreen());
+      await g.shot('cellular-quality', find.text('蜂窝网络音质'));
+
+      const song = Song(
+        id: 84,
+        name: '海边的夜',
+        artists: ['小夜'],
+        mixSongId: 84,
+        hash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      );
+      final comments = SongCommentsService(repository: CommentRepository(
+        reader: (_, _, _) async => {
+          'status': 1, 'childrenid': '21', 'count': 1, 'maxPage': 1,
+          'list': [
+            {'id': 91, 'content': '听到副歌就想起海边的晚风。', 'user_id': 2,
+             'user_name': '山川', 'addtime': '2026-11-24 12:00:00',
+             'reply_num': 1, 'like': {'count': 8}},
+          ],
+        },
+      ));
+      await g.open(WatchSongCommentsScreen(song: song, service: comments));
+      await g.shot('comments', find.text('写评论'));
+
+      final dir = Directory.systemTemp.createTempSync('watch-gallery-download-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final downloads = DownloadManagerService(g.data.music, documents: () async => dir);
+      addTearDown(downloads.dispose);
+      await g.tester.runAsync(downloads.load);
+      await g.open(ChangeNotifierProvider<DownloadManagerService>.value(
+        value: downloads,
+        child: const WatchDownloadManagementScreen(song: song),
+      ));
+      await g.shot('download-quality', find.text('SQ'));
+    });
+
     scenario('设置与日志导出结果', (g) async {
       // A fresh private temp directory is the only allowed documents path.
       // Export runs the real Dart formatter/writer with synthetic device data.
@@ -478,6 +538,13 @@ void main() {
             'model': 'Round Watch',
           },
           'dumpLogcat' => 'Fixture: app ready',
+          'saveReport' => () {
+            final name = call.arguments['name'] as String;
+            final text = call.arguments['text'] as String;
+            final file = File('${dir.path}/$name');
+            file.writeAsStringSync(text);
+            return file.path;
+          }(),
           _ => null,
         },
       );
@@ -520,7 +587,7 @@ void main() {
       await g.frames();
       await g.shot('logs-after', find.text('导出成功'));
       await g.tap(find.text('查看保存位置'));
-      await g.shot('logs-location', find.byType(SelectableText));
+      await g.shot('logs-location', find.text('保存位置'));
     });
   }
 }

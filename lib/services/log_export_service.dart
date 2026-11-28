@@ -1,135 +1,137 @@
 // Copyright (c) 2025-2026 mjiutang
 // SPDX-License-Identifier: MIT
 
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
 import '../utils/logger.dart';
 
-/// 完整日志导出服务（手表版）。
-///
-/// 在「设置 → 关于」中隐藏入口触发，导出一个纯文本日志文件，内容包含：
-/// 1. 设备 / 应用信息头（型号、Android 版本、SDK、包名、应用版本、导出时间）
-/// 2. Android logcat（本进程，尽力读取；受 READ_LOGS 限制可能为空或提示）
-/// 3. 内存中的 Flutter 日志环形缓冲（Log.entries，含 FlutterError / 平台错误）
-/// 4. 磁盘上的历史日志文件（app_YYYYMMDD.log）
-///
-/// 导出文件写入 {appDocDir}/logs/ngskg_watch_log_<时间戳>.txt，
-/// 返回文件路径，供 UI 展示 / 通过 adb pull 取回。
 class LogExportService {
   LogExportService._();
   static final LogExportService instance = LogExportService._();
-
   static const _channel = MethodChannel('com.mjiutang.ngskg/log_export');
+  static const _tailBytes = 96 * 1024;
 
-  /// 导出完整日志，返回文件路径。
+  /// Saves a bounded diagnostic report.
   Future<String> export() async {
-    final sb = StringBuffer();
-
-    // ── 1. 头部信息 ──
-    sb.writeln('=' * 60);
-    sb.writeln('NGS-KG+ Watch 完整日志导出');
-    sb.writeln('导出时间: ${DateTime.now().toIso8601String()}');
-    sb.writeln('=' * 60);
-
+    final now = DateTime.now();
+    final report = StringBuffer()
+      ..writeln('NGS-KG+ Watch 日志')
+      ..writeln('导出时间 ${now.toIso8601String()}');
     try {
       final info = await PackageInfo.fromPlatform();
-      sb.writeln('应用版本: ${info.version}+${info.buildNumber}');
-      sb.writeln('包名: ${info.packageName}');
-    } catch (e) {
-      sb.writeln('应用版本: 读取失败 ($e)');
+      report.writeln('${info.packageName} ${info.version}+${info.buildNumber}');
+    } catch (_) {
+      report.writeln('应用版本不可用');
     }
-
     try {
-      final dev =
-          await _channel.invokeMapMethod<String, dynamic>('getDeviceInfo');
-      if (dev != null) {
-        sb.writeln('设备型号: ${dev['manufacturer']} ${dev['model']}');
-        sb.writeln('设备代号: ${dev['device']} (${dev['product']})');
-        sb.writeln('Android: ${dev['androidVersion']} (SDK ${dev['sdkInt']})');
-        sb.writeln('架构: ${dev['abi']}');
-        sb.writeln('硬件: ${dev['hardware']}');
-      } else {
-        sb.writeln('设备信息: 读取失败 (原生通道返回 null)');
+      final device = await _channel.invokeMapMethod<String, dynamic>(
+        'getDeviceInfo',
+      );
+      if (device != null) {
+        report.writeln(
+          '${device['manufacturer'] ?? ''} ${device['model'] ?? ''}',
+        );
+        report.writeln(
+          'Android ${device['androidVersion'] ?? '?'} (SDK ${device['sdkInt'] ?? '?'})',
+        );
       }
-    } catch (e) {
-      sb.writeln('设备信息: 读取失败 ($e)');
+    } catch (_) {
+      report.writeln('设备信息不可用');
     }
-    sb.writeln('');
-
-    // ── 2. Android logcat ──
-    sb.writeln('=' * 60);
-    sb.writeln('Android logcat (本进程)');
-    sb.writeln('=' * 60);
+    report.writeln('\n[本进程 logcat]');
     try {
       final logcat = await _channel.invokeMethod<String>('dumpLogcat');
-      sb.writeln(logcat ?? '(logcat 返回 null)');
-    } catch (e, s) {
-      sb.writeln('logcat 读取异常: $e');
-      sb.writeln(s.toString().split('\n').take(8).join('\n'));
-    }
-    sb.writeln('');
-
-    // ── 3. Flutter 内存日志环形缓冲 ──
-    sb.writeln('=' * 60);
-    sb.writeln('Flutter 内存日志 (Log.entries，最近 ${Log.entries.length} 条)');
-    sb.writeln('=' * 60);
-    try {
-      final entries = Log.entries;
-      if (entries.isEmpty) {
-        sb.writeln('(无内存日志)');
-      } else {
-        for (final e in entries) {
-          sb.writeln(e.formatted);
-        }
+      if (logcat != null) {
+        report.writeln(redactLogText(_lastLogLines(logcat, 500)));
       }
-    } catch (e, s) {
-      sb.writeln('内存日志读取异常: $e\n$s');
+    } catch (_) {
+      report.writeln('系统日志不可用');
     }
-    sb.writeln('');
-
-    // ── 4. 磁盘历史日志文件 ──
-    sb.writeln('=' * 60);
-    sb.writeln('磁盘日志文件 (app_YYYYMMDD.log)');
-    sb.writeln('=' * 60);
-    try {
-      await Log.flush();
-      final files = await Log.logFiles();
-      if (files.isEmpty) {
-        sb.writeln('(未找到日志文件)');
-      } else {
-        for (final f in files) {
-          sb.writeln('');
-          sb.writeln('── 文件: ${f.path} ──');
-          try {
-            final content = await f.readAsString();
-            sb.writeln(content);
-          } catch (e) {
-            sb.writeln('读取失败: $e');
-          }
+    report.writeln('\n[应用内存日志]');
+    for (final entry in Log.entries.reversed.take(500).toList().reversed) {
+      report.writeln(redactLogText(entry.formatted));
+    }
+    report.writeln('\n[历史日志]');
+    await Log.flush();
+    final files = await Log.logFiles();
+    for (final file
+        in files
+            .where(
+              (f) => RegExp(r'^app_\d{8}\.log$').hasMatch(p.basename(f.path)),
+            )
+            .take(3)) {
+      report.writeln(p.basename(file.path));
+      try {
+        final length = await file.length();
+        final start = math.max(0, length - _tailBytes);
+        final text = await file
+            .openRead(start, length)
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .join();
+        final firstLineEnd = text.indexOf('\n');
+        if (start == 0) {
+          report.writeln(redactLogText(text));
+        } else if (firstLineEnd >= 0) {
+          report.writeln(redactLogText(text.substring(firstLineEnd + 1)));
         }
+      } catch (_) {
+        report.writeln('该文件无法读取');
       }
-    } catch (e, s) {
-      sb.writeln('磁盘日志读取异常: $e\n$s');
     }
-    sb.writeln('');
-    sb.writeln('=' * 60);
-    sb.writeln('导出结束');
-    sb.writeln('=' * 60);
-
-    // ── 写入导出文件 ──
+    final stamp = now.toIso8601String().replaceAll(RegExp(r'[^0-9]'), '');
+    final name = 'ngskg_watch_log_$stamp.txt';
+    final text = report.toString();
+    if (Platform.isAndroid) {
+      final path = await _channel.invokeMethod<String>('saveReport', {
+        'name': name,
+        'text': text,
+      });
+      if (path == null || path.isEmpty) {
+        throw const FileSystemException('Storage unavailable');
+      }
+      return path;
+    }
     final dir = await getApplicationDocumentsDirectory();
-    final logDir = Directory('${dir.path}/logs');
-    if (!await logDir.exists()) await logDir.create(recursive: true);
-    final now = DateTime.now();
-    final stamp =
-        '${now.year}${_pad(now.month)}${_pad(now.day)}_${_pad(now.hour)}${_pad(now.minute)}${_pad(now.second)}';
-    final out = File('${logDir.path}/ngskg_watch_log_$stamp.txt');
-    await out.writeAsString(sb.toString(), flush: true);
-    Log.i('LogExport', '日志已导出: ${out.path}');
+    final exportDir = await Directory(p.join(dir.path, 'log_exports')).create();
+    final out = File(p.join(exportDir.path, name));
+    await out.writeAsString(text, flush: true);
     return out.path;
   }
-
-  String _pad(int n) => n.toString().padLeft(2, '0');
 }
+
+final _sensitiveLogLine = RegExp(
+  r'\b(?:authorization|set-cookie|cookie|[\w-]*token|pass(?:word|wd)|captcha|accesskey|api[_-]?key|verifycode|user[_-]?id|kugouid|dfid|guid|mid|mobile|phone|nickname|kugou_api_\w+)\b["\x27]?\s*[:=]'
+  r'|\bBearer\s+|\bBasic\s+[A-Za-z0-9+/=]+|(?:raw|response body)\s*:\s*[\[{]',
+  caseSensitive: false,
+);
+final _logUrl = RegExp(
+  r'https?://[^\s\x22\x27<>]+|(?:^|\s)/[\w/-]+\?[^\s\x22\x27<>]+',
+  caseSensitive: false,
+);
+final _deviceDirectory = RegExp(
+  r'/(?:storage/emulated|sdcard|data/user(?:_de)?|data/data|mnt|root|home)/[^\s\x22\x27<>]+',
+);
+
+String _lastLogLines(String text, int count) {
+  final lines = text.split('\n');
+  return lines.length <= count
+      ? text
+      : lines.sublist(lines.length - count).join('\n');
+}
+
+String redactLogText(String text) => text
+    .split('\n')
+    .map((line) {
+      if (_sensitiveLogLine.hasMatch(line)) return '[已隐藏敏感字段所在行]';
+      return line
+          .replaceAll(_logUrl, '[网址]')
+          .replaceAll(_deviceDirectory, '[本机路径]');
+    })
+    .join('\n');

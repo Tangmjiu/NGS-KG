@@ -1,265 +1,222 @@
-import 'dart:convert';
+import 'dart:async';
 
-import 'package:dio/dio.dart';
 import 'package:cookie_jar/cookie_jar.dart';
+import 'package:dio/dio.dart';
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
-import 'package:flutter/foundation.dart';
+
+import '../models/device_info.dart';
 import '../utils/constants.dart';
-import '../utils/error_dialog.dart';
 import '../utils/logger.dart';
-import 'api_exception.dart';
 import 'api_config.dart';
+import 'api_exception.dart';
 import 'cache_interceptor.dart';
 import 'device_service.dart';
 
-/// 自动重试拦截器
-class _RetryInterceptor extends Interceptor {
-  static const int _maxRetries = 2;
-  static const Duration _baseDelay = Duration(seconds: 1);
+const _requestGeneration = '_ngsAuthGeneration';
+const _appliedCredentials = '_ngsAppliedCredentials';
 
-  const _RetryInterceptor();
-
-  @override
-  void onError(DioException err, ErrorInterceptorHandler handler) async {
-    if (_shouldRetry(err)) {
-      final retryCount = (err.requestOptions.extra['_retryCount'] as int?) ?? 0;
-      if (retryCount < _maxRetries) {
-        await Future.delayed(_baseDelay * (retryCount + 1));
-        err.requestOptions.extra['_retryCount'] = retryCount + 1;
-        try {
-          final response = await Dio().fetch(err.requestOptions);
-          handler.resolve(response);
-          return;
-        } catch (_) {
-          handler.next(err);
-          return;
-        }
-      }
-    }
-    handler.next(err);
-  }
-
-  bool _shouldRetry(DioException err) {
-    return err.type == DioExceptionType.connectionTimeout ||
-        err.type == DioExceptionType.receiveTimeout ||
-        err.type == DioExceptionType.connectionError;
-  }
-}
-
-/// 认证拦截器（MoeKoeMusic 风格）
-///
-/// 在每个请求的 Authorization 头中注入：
-///   token + userid + dfid + KUGOU_API_MID + KUGOU_API_GUID + KUGOU_API_DEV + KUGOU_API_MAC
-///
-/// KuGouMusicApi 代理服务器会解析此头部作为 Cookie 使用。
 class _AuthInterceptor extends Interceptor {
+  static const _anonymousPaths = {'/captcha/sent', '/register/dev', '/login'};
+
   @override
   void onRequest(
-      RequestOptions options, RequestInterceptorHandler handler) async {
-    // noAuth 标记的请求跳过（设备注册等无需认证的请求）
-    if (options.extra['noAuth'] == true) {
+    RequestOptions options,
+    RequestInterceptorHandler handler,
+  ) async {
+    final path = Uri.parse(options.path);
+    if (options.extra['noAuth'] == true ||
+        path.hasScheme ||
+        path.hasAuthority) {
       return handler.next(options);
     }
+    final anonymous =
+        _anonymousPaths.contains(path.path) || path.path.startsWith('/login/');
 
+    final generation = options.extra.putIfAbsent(
+      _requestGeneration,
+      () => ApiClient.authGeneration,
+    );
+    final jar = ApiClient._cookieJars.putIfAbsent(
+      ApiClient.authGeneration,
+      CookieJar.new,
+    );
+    options.extra[_SessionCookieInterceptor._jarKey] = jar;
+    final token = anonymous ? null : ApiClient._authToken;
+    final userId = anonymous ? null : ApiClient.userId;
+    DeviceInfo? device;
     try {
-      final device = await DeviceService.instance.getDeviceInfo();
-      final token = ApiClient._authToken;
-      final userId = ApiClient._authUserId;
-
-      final parts = <String>[];
-      if (token != null && token.isNotEmpty) parts.add('token=$token');
-      if (userId != null && userId.isNotEmpty) parts.add('userid=$userId');
-      if (device != null && device.isValid) {
-        parts.add('dfid=${device.dfid}');
-        if (device.mid.isNotEmpty) parts.add('KUGOU_API_MID=${device.mid}');
-        if (device.guid.isNotEmpty) {
-          parts.add('KUGOU_API_GUID=${device.guid}');
-        }
-        if (device.serverDev.isNotEmpty) {
-          parts.add('KUGOU_API_DEV=${device.serverDev}');
-        }
-        if (device.mac.isNotEmpty) parts.add('KUGOU_API_MAC=${device.mac}');
-      }
-
-      if (parts.isNotEmpty) {
-        options.headers['Authorization'] = parts.join(';');
-      }
+      device = await DeviceService.instance.getDeviceInfo();
     } catch (_) {
-      // 降级：无法获取设备信息时仍允许请求通过
+      // 设备信息暂不可用时，仍可携带本会话的认证头。
+    }
+    final cookies = options.queryParameters['cookie'];
+    final explicitCookieToken = cookies is String
+        ? RegExp(r'(?:^|;\s*)token=([^;]+)').firstMatch(cookies)?.group(1)
+        : null;
+    if (!anonymous &&
+        (generation != ApiClient.authGeneration ||
+            (explicitCookieToken != null && token != explicitCookieToken))) {
+      return handler.reject(
+        DioException(
+          requestOptions: options,
+          type: DioExceptionType.cancel,
+          message: '请求所属会话已切换',
+        ),
+      );
     }
 
+    final parts = <String>[
+      if (token != null && token.isNotEmpty) 'token=$token',
+      if (userId != null && userId.isNotEmpty) 'userid=$userId',
+      if (device != null && device.isValid) ...[
+        'dfid=${device.dfid}',
+        if (device.mid.isNotEmpty) 'KUGOU_API_MID=${device.mid}',
+        if (device.guid.isNotEmpty) 'KUGOU_API_GUID=${device.guid}',
+        if (device.serverDev.isNotEmpty) 'KUGOU_API_DEV=${device.serverDev}',
+        if (device.mac.isNotEmpty) 'KUGOU_API_MAC=${device.mac}',
+      ],
+    ];
+    if (parts.isNotEmpty) options.headers['Authorization'] = parts.join(';');
+    options.extra[_appliedCredentials] =
+        token != null &&
+        token.isNotEmpty &&
+        userId != null &&
+        userId.isNotEmpty;
     handler.next(options);
-  }
-}
-
-/// KuGouMusicApi 已知错误码 → 中文释义
-const Map<Object, String> _kugouErrorMessages = {
-  '152': '搜索需要登录认证',
-  '20010': '登录已过期，请重新登录',
-  '20028': '账户触发风控，请稍后在手机上滑动验证后再试',
-  '20006': '操作频繁，请稍后重试',
-  '31136': '接口请求参数错误，请检查参数',
-};
-
-/// KuGouMusicApi 已知 error_code → 简短标签
-const Map<Object, String> _kugouErrorLabels = {
-  '152': '缺少认证',
-  '20010': '登录失效',
-  '20028': '账户风控',
-  '20006': '操作受限',
-  '31136': '参数错误',
-  152: '缺少认证',
-  20010: '登录失效',
-  20028: '账户风控',
-  20006: '操作受限',
-  31136: '参数错误',
-};
-
-/// 错误弹窗拦截器
-///
-/// 在 Dio 请求链最后捕获所有未处理的异常，弹出错误提示。
-/// 排在最末尾，确保前面的拦截器（重试、缓存等）有机会先处理。
-///
-/// 如果请求的 extra 中标记了 `silent: true`，则跳过弹窗（仅日志），
-/// 用于已知会失败但无需打扰用户的请求（如已失效的 banner 接口）。
-class _ErrorDialogInterceptor extends Interceptor {
-  /// 构造不带 host 的请求 URL（/path?key=val），隐藏 IP
-  static String _requestUrl(RequestOptions opts) {
-    final buf = StringBuffer(opts.path);
-    final params = opts.queryParameters;
-    if (params.isNotEmpty) {
-      buf.write('?');
-      bool first = true;
-      params.forEach((k, v) {
-        if (!first) buf.write('&');
-        first = false;
-        buf.write('$k=$v');
-      });
-    }
-    return buf.toString();
   }
 
   @override
-  void onError(DioException err, ErrorInterceptorHandler handler) async {
-    // 静默标记的请求跳过弹窗
-    if (err.requestOptions.extra['silent'] == true) {
-      Log.w('ApiClient',
-          '静默错误: ${_requestUrl(err.requestOptions)} | ${err.message}');
-      handler.next(err);
-      return;
+  void onResponse(Response response, ResponseInterceptorHandler handler) {
+    if (_maybeExpire(response)) {
+      return handler.reject(_needLogin(response));
     }
-    // 网络错误已被 RetryInterceptor 重试过，到达这里说明已耗尽重试
-    final statusCode = err.response?.statusCode;
-    final data = err.response?.data;
-    final requestPath = _requestUrl(err.requestOptions);
-    String message;
-    String? codeStr;
-    String? detail;
-    bool showLogin = false;
+    handler.next(response);
+  }
 
-    if (data is Map) {
-      final apiCode = data['status'] ?? data['code'];
-      final rawErrorCode = data['error_code'];
-      final rawMsg = data['error'] as String? ??
-          data['message'] as String? ??
-          data['msg'] as String?;
+  @override
+  void onError(DioException error, ErrorInterceptorHandler handler) {
+    final response = error.response;
+    if (response != null && _maybeExpire(response)) {
+      return handler.next(_needLogin(response));
+    }
+    handler.next(error);
+  }
 
-      // 构建错误码显示字符串
-      final parts = <String>[];
-      if (statusCode != null) parts.add('HTTP $statusCode');
-      if (rawErrorCode != null) parts.add('error_code=$rawErrorCode');
-      if (apiCode != null && apiCode != rawErrorCode) {
-        parts.add('API $apiCode');
-      }
-      codeStr = parts.isNotEmpty ? parts.join(' / ') : null;
+  static bool _maybeExpire(Response response) {
+    final extra = response.requestOptions.extra;
+    final generation = extra[_requestGeneration];
+    return extra[_appliedCredentials] == true &&
+        generation is int &&
+        generation == ApiClient.authGeneration &&
+        ApiClient.isAuthFailure(response.statusCode, response.data) &&
+        ApiClient._expire(generation);
+  }
 
-      // 根据错误码选择中文提示
-      final knownMsg =
-          _kugouErrorMessages[apiCode] ?? _kugouErrorMessages[rawErrorCode];
-      final label =
-          _kugouErrorLabels[apiCode] ?? _kugouErrorLabels[rawErrorCode];
+  static DioException _needLogin(Response response) => DioException(
+    requestOptions: response.requestOptions,
+    response: response,
+    type: DioExceptionType.badResponse,
+    error: const NeedLoginException(),
+    message: '登录已过期，请重新登录',
+  );
+}
 
-      if (knownMsg != null) {
-        message = knownMsg;
-        if (apiCode == 20010 ||
-            apiCode == '20010' ||
-            rawErrorCode == 20010 ||
-            rawErrorCode == '20010') {
-          showLogin = true;
-          // 清除过期 token，后续请求不再携带
-          ApiClient.clearAuth();
-        }
-      } else {
-        message = rawMsg ?? '请求失败';
-      }
+class _RetryInterceptor extends Interceptor {
+  _RetryInterceptor(this._dio);
+  final Dio _dio;
 
-      // 详细信息包含请求路径 + 原始响应
-      final detailBuf = StringBuffer('请求路径: $requestPath');
-      if (rawErrorCode != null) detailBuf.writeln('\n原始错误码: $rawErrorCode');
-      if (rawMsg != null && rawMsg != message) {
-        detailBuf.writeln('\n原始消息: $rawMsg');
-      }
-      detail = detailBuf.toString();
-
-      // 日志 — 输出原始响应体便于调试
-      final logLabel = label ??
-          (statusCode != null && statusCode >= 500 ? '服务器错误' : 'API错误');
-      Log.e(
-          'ApiClient',
-          '$logLabel $codeStr — $message | $requestPath | raw: ${jsonEncode(data)}',
-          err);
-
-      // 弹窗
-      showErrorDialog(
-        title: label ?? '错误',
-        errorCode: codeStr,
-        message: message,
-        detail: detail,
-        showLogin: showLogin,
+  @override
+  void onError(DioException error, ErrorInterceptorHandler handler) async {
+    final options = error.requestOptions;
+    final method = options.method.toUpperCase();
+    final retries = options.extra['_retryCount'] as int? ?? 0;
+    if ((method != 'GET' && method != 'HEAD') ||
+        options.extra['noRetry'] == true ||
+        retries >= 2 ||
+        !ApiClient._isNetworkError(error)) {
+      return handler.next(error);
+    }
+    await Future<void>.delayed(Duration(seconds: retries + 1));
+    try {
+      final response = await _dio.fetch<dynamic>(
+        options.copyWith(extra: {...options.extra, '_retryCount': retries + 1}),
       );
-      handler.next(err);
-      return;
+      handler.resolve(response);
+    } on DioException catch (retryError) {
+      handler.next(retryError);
     }
-
-    // 非 Map 响应体（纯 HTTP 错误或网络错误）
-    if (statusCode != null) {
-      codeStr = 'HTTP $statusCode';
-      message = statusCode >= 500 ? '服务器错误' : '请求失败';
-      detail = 'HTTP $statusCode $requestPath';
-      Log.e('ApiClient', 'HTTP错误 $codeStr | $requestPath', err);
-    } else {
-      codeStr = err.type == DioExceptionType.connectionTimeout
-          ? 'TIMEOUT'
-          : err.type == DioExceptionType.receiveTimeout
-              ? 'TIMEOUT'
-              : 'NETWORK';
-      message = err.type == DioExceptionType.connectionTimeout
-          ? '连接超时'
-          : err.type == DioExceptionType.receiveTimeout
-              ? '响应超时'
-              : '网络连接失败';
-      detail = '${err.type.name} — $requestPath';
-      Log.e('ApiClient', '网络错误 $codeStr — $message | $requestPath', err);
-    }
-
-    showErrorDialog(
-      title: '错误',
-      errorCode: codeStr,
-      message: message,
-      detail: detail,
-    );
-    handler.next(err);
   }
 }
 
-/// 动态 BaseUrl 拦截器
-///
-/// 每次请求时读取最新的 API 地址配置，实现运行时切换。
+class _SessionCookieInterceptor extends Interceptor {
+  static const _jarKey = '_ngsSessionCookieJar';
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    final existing = options.extra[_jarKey];
+    final jar = existing is CookieJar
+        ? existing
+        : ApiClient._cookieJars.putIfAbsent(
+            ApiClient.authGeneration,
+            CookieJar.new,
+          );
+    options.extra[_jarKey] = jar;
+    unawaited(
+      CookieManager(
+        jar,
+        ignoreInvalidCookies: true,
+      ).onRequest(options, handler),
+    );
+  }
+
+  @override
+  void onResponse(Response response, ResponseInterceptorHandler handler) {
+    final jar = response.requestOptions.extra[_jarKey] as CookieJar?;
+    if (jar == null) return handler.next(response);
+    unawaited(
+      CookieManager(
+        jar,
+        ignoreInvalidCookies: true,
+      ).onResponse(response, handler),
+    );
+  }
+
+  @override
+  void onError(DioException error, ErrorInterceptorHandler handler) {
+    final jar = error.requestOptions.extra[_jarKey] as CookieJar?;
+    if (jar == null || error.error is NeedLoginException) {
+      return handler.next(error);
+    }
+    unawaited(
+      CookieManager(jar, ignoreInvalidCookies: true).onError(error, handler),
+    );
+  }
+}
+
+class _ApiErrorLogger extends Interceptor {
+  @override
+  void onError(DioException error, ErrorInterceptorHandler handler) {
+    if (error.requestOptions.extra['silent'] != true &&
+        error.type != DioExceptionType.cancel &&
+        error.error is! NeedLoginException) {
+      // 日志不记录可能含有凭证的查询参数、响应体或原始异常。
+      final path = error.requestOptions.uri.path;
+      Log.w(
+        'ApiClient',
+        '${error.requestOptions.method} $path 请求失败 '
+            '(${error.response?.statusCode ?? error.type.name})',
+      );
+    }
+    handler.next(error);
+  }
+}
+
 class _DynamicBaseUrlInterceptor extends Interceptor {
   @override
   void onRequest(
-      RequestOptions options, RequestInterceptorHandler handler) async {
-    // 如果请求已经明确指定了 baseUrl，不覆盖
+    RequestOptions options,
+    RequestInterceptorHandler handler,
+  ) async {
     if (options.baseUrl.isNotEmpty && options.extra['_baseUrlSet'] != true) {
       try {
         options.baseUrl = await ApiConfig.instance.getBaseUrl();
@@ -273,110 +230,119 @@ class _DynamicBaseUrlInterceptor extends Interceptor {
 class ApiClient {
   static ApiClient? _instance;
   late final Dio _dio;
-  late final CookieJar _cookieJar;
+  static final Map<int, CookieJar> _cookieJars = <int, CookieJar>{};
 
-  /// 静态认证状态（由 AuthProvider 设置）
   static String? _authToken;
   static String? _authUserId;
   static String? _dfid;
+  static int _authGeneration = 0;
+  static final _expiredSessions = StreamController<int>.broadcast(sync: true);
 
-  // ─── 静态认证管理 ───
+  static int get authGeneration => _authGeneration;
+  static Stream<int> get expiredSessions => _expiredSessions.stream;
 
   static void setAuth(String? token, String? userId) {
+    final previousGeneration = _authGeneration;
+    _authGeneration++;
     _authToken = token;
     _authUserId = userId;
+    // Response callbacks retain a reference to the old jar. A new login gets
+    // its own generation-scoped cookie store and cannot read those cookies.
+    _cookieJars.remove(previousGeneration);
   }
 
-  static void clearAuth() {
-    _authToken = null;
-    _authUserId = null;
+  static void clearAuth() => setAuth(null, null);
+
+  static bool _expire(int generation) {
+    if (generation != _authGeneration || _authToken == null) return false;
+    clearAuth();
+    _expiredSessions.add(generation);
+    return true;
   }
 
-  static void setDfid(String? dfid) {
-    _dfid = dfid;
-  }
-
+  static void setDfid(String? dfid) => _dfid = dfid;
   static String? get dfid => _dfid;
-
   static String? get userId => _authUserId;
 
-  // ─── 单例 ───
+  static final _authErrorMessage = RegExp(
+    r'^(?:请(?:先)?登录|未登录|尚未登录|需要登录(?:认证)?|登录(?:状态)?(?:已)?(?:失效|过期)|(?:认证|授权|令牌|token|session)(?:已)?(?:失效|过期|无效)|(?:invalid|expired) (?:access )?(?:token|session)|(?:access )?(?:token|session) (?:is )?(?:invalid|expired)|(?:login|authentication|authorization) (?:has )?(?:expired|invalid)|user (?:is )?not (?:logged|authenticated)|not logged in|unauthorized|authentication required)(?:[，,。.!！:：\s]*(?:请(?:重新)?登录|please (?:log|sign) in(?: again)?))?[。.!！]?$',
+    caseSensitive: false,
+  );
+
+  // 仅使用响应外层的明确认证证据。20010 本身也表示上游参数无效。
+  static bool isAuthFailure(int? httpStatus, Object? body) {
+    if (httpStatus == 401) return true;
+    if (body is! Map) return false;
+    final errors = [
+      body['error_code'],
+      body['errcode'],
+      body['code'],
+      body['status'],
+    ].map((value) => value?.toString().trim().toLowerCase()).toSet();
+    if (errors.any(const {'20028', '20006', '31136'}.contains)) return false;
+    final messages = [
+      body['error'],
+      body['message'],
+      body['msg'],
+      body['errmsg'],
+    ].whereType<String>().map((message) => message.trim());
+    final explicitAuthMessage = messages.any(
+      (message) => _authErrorMessage.hasMatch(message),
+    );
+    if (errors.contains('20010') && !explicitAuthMessage) return false;
+    if (errors.contains('1') || errors.contains('200')) return false;
+    if (errors.any(
+      const {
+        '401',
+        'unauthorized',
+        'token_expired',
+        'invalid_token',
+        'session_expired',
+        'invalid_session',
+      }.contains,
+    )) {
+      return true;
+    }
+    return explicitAuthMessage;
+  }
 
   ApiClient._() {
-    _cookieJar = CookieJar();
-
-    _dio = Dio(BaseOptions(
-      // 初始 baseUrl — 会被 _DynamicBaseUrlInterceptor 在运行期覆盖
-      // 默认使用域名路线，真实 IP 通过远程配置或自定义模式下发
-      baseUrl: ApiConfig.cloudflareUrl,
-      connectTimeout: AppConstants.connectTimeout,
-      receiveTimeout: AppConstants.receiveTimeout,
-      headers: {
-        'User-Agent': AppConstants.userAgent,
-      },
-    ));
-
-    // 拦截器链（顺序很重要）
-    // 1. 动态 BaseUrl（最先执行，确保 baseUrl 正确）
-    _dio.interceptors.add(_DynamicBaseUrlInterceptor());
-    // 2. 认证头注入
-    _dio.interceptors.add(_AuthInterceptor());
-    // 3. 重试（网络异常）
-    _dio.interceptors.add(const _RetryInterceptor());
-    // 4. Cookie 管理（兼容旧 cookie 流程）
-    _dio.interceptors.add(CookieManager(_cookieJar));
-    // 5. 响应缓存
-    _dio.interceptors.add(CacheInterceptor());
-    // 6. 日志（仅在 debug/profile 模式下启用，避免 release 包在主线程拼日志字符串）
-    if (!kReleaseMode) {
-      _dio.interceptors.add(LogInterceptor(
-        requestBody: true,
-        responseBody: true,
-        logPrint: (o) {},
-      ));
-    }
-    // 7. 错误弹窗（最后执行，捕获所有未被其他拦截器吞掉的异常）
-    _dio.interceptors.add(_ErrorDialogInterceptor());
+    _dio = Dio(
+      BaseOptions(
+        baseUrl: ApiConfig.cloudflareUrl,
+        connectTimeout: AppConstants.connectTimeout,
+        receiveTimeout: AppConstants.receiveTimeout,
+        headers: {'User-Agent': AppConstants.userAgent},
+      ),
+    );
+    _dio.interceptors.addAll([
+      _AuthInterceptor(),
+      _DynamicBaseUrlInterceptor(),
+      _RetryInterceptor(_dio),
+      _SessionCookieInterceptor(),
+      CacheInterceptor(),
+      _ApiErrorLogger(),
+    ]);
   }
 
-  /// 重新构建 Dio 实例（API 地址变更时调用）
-  ///
-  /// 会保留认证状态和缓存，仅重建底层 HTTP 配置。
-  void reinitialize() {
-    _instance = null;
-    _instance = ApiClient._();
-    // 恢复静态状态
-    if (_dfid != null && _dfid!.isNotEmpty) _dio.options.extra['_dfid'] = _dfid;
-  }
+  void reinitialize() => _instance = ApiClient._();
 
-  static ApiClient get instance {
-    _instance ??= ApiClient._();
-    return _instance!;
-  }
+  static ApiClient get instance => _instance ??= ApiClient._();
 
   Dio get dio => _dio;
 
-  // ─── HTTP 方法封装 ───
-
-  Future<Response> get(String path,
-      {Map<String, dynamic>? params, Options? options}) async {
-    try {
-      final response =
-          await _dio.get(path, queryParameters: params, options: options);
-      _checkNeedLogin(response.data,
-          requestPath: _buildRequestUrl(path, params));
-      return response;
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 200) {
-        final data = e.response?.data;
-        if (data is Map) {
-          _checkNeedLogin(data, requestPath: _buildRequestUrl(path, params));
-        }
-        return e.response!;
-      }
-      if (_isNetworkError(e)) throw NetworkErrorException.fromDio(e);
-      rethrow;
-    }
+  Future<Response> get(
+    String path, {
+    Map<String, dynamic>? params,
+    Options? options,
+  }) {
+    return _request(
+      () => _dio.get(
+        path,
+        queryParameters: params,
+        options: _sessionOptions(options),
+      ),
+    );
   }
 
   Future<Response> getCached(
@@ -384,134 +350,109 @@ class ApiClient {
     Map<String, dynamic>? params,
     Duration ttl = const Duration(hours: 2),
     bool withAuth = true,
-  }) async {
-    final extra = <String, dynamic>{'cache_ttl': ttl};
-    if (!withAuth) extra['noAuth'] = true;
-    try {
-      return await _dio.get(
+  }) => get(
+    path,
+    params: params,
+    options: Options(extra: {'cache_ttl': ttl, if (!withAuth) 'noAuth': true}),
+  );
+
+  Future<Response> post(
+    String path, {
+    dynamic data,
+    Map<String, dynamic>? params,
+    Options? options,
+  }) {
+    return _request(
+      () => _dio.post(
         path,
+        data: data,
         queryParameters: params,
-        options: Options(extra: extra),
+        options: _sessionOptions(options),
+      ),
+    );
+  }
+
+  static Options _sessionOptions(Options? options) =>
+      (options ?? Options()).copyWith(
+        extra: {...?options?.extra, _requestGeneration: authGeneration},
       );
-    } on DioException catch (e) {
-      if (_isNetworkError(e)) throw NetworkErrorException.fromDio(e);
-      rethrow;
-    }
-  }
 
-  Future<Response> post(String path, {dynamic data}) async {
+  static Future<Response> _request(Future<Response> Function() send) async {
     try {
-      return await _dio.post(path, data: data);
+      return await send();
     } on DioException catch (e) {
-      if (_isNetworkError(e)) throw NetworkErrorException.fromDio(e);
+      if (e.error case final NeedLoginException authError) throw authError;
+      if (_isNetworkError(e)) {
+        if (e.requestOptions.method.toUpperCase() == 'POST' &&
+            e.error is! NeedLoginException &&
+            e.response?.statusCode != 401) {
+          throw const RequestOutcomeUnknownException();
+        }
+        throw NetworkErrorException.fromDio(e);
+      }
+      if (e.requestOptions.method.toUpperCase() == 'POST' &&
+          (e.response?.statusCode ?? 0) >= 500 &&
+          e.error is! NeedLoginException) {
+        throw const RequestOutcomeUnknownException();
+      }
       rethrow;
     }
   }
 
-  // ─── Cookie 工具（向后兼容） ───
+  static bool _isNetworkError(DioException error) =>
+      error.type == DioExceptionType.connectionTimeout ||
+      error.type == DioExceptionType.sendTimeout ||
+      error.type == DioExceptionType.receiveTimeout ||
+      error.type == DioExceptionType.connectionError;
 
-  /// 获取当前完整的 Cookie 字符串（含认证信息 + 设备指纹）
-  ///
-  /// 保留此方法以兼容现有通过 query param 传递 cookie 的代码路径。
-  /// 新代码应优先使用 Authorization 头（由 _AuthInterceptor 自动注入）。
+  /// 兼容通过查询参数传递 Cookie 的接口。
   Future<String> getCookieString() async {
+    final generation = authGeneration;
+    final jar = _cookieJars.putIfAbsent(generation, CookieJar.new);
     final uri = Uri.parse(await ApiConfig.instance.getBaseUrl());
-    final cookies = await _cookieJar.loadForRequest(uri);
-    final parts = <String>[];
-    for (final c in cookies) {
-      if (c.name.isNotEmpty && c.value.isNotEmpty) {
-        parts.add('${c.name}=${c.value}');
-      }
-    }
-
-    // 追加认证信息
-    if (_authToken != null && _authToken!.isNotEmpty) {
-      parts.add('token=$_authToken');
-    }
-    final uid = _authUserId;
-    parts.add('userid=${(uid != null && uid.isNotEmpty) ? uid : 0}');
-
-    // 追加设备信息
+    final cookies = await jar.loadForRequest(uri);
+    final parts = <String>[
+      for (final cookie in cookies)
+        if (cookie.name.isNotEmpty &&
+            cookie.value.isNotEmpty &&
+            cookie.name != 'token' &&
+            cookie.name != 'userid')
+          '${cookie.name}=${cookie.value}',
+      if (_authToken != null && _authToken!.isNotEmpty) 'token=$_authToken',
+      'userid=${_authUserId?.isNotEmpty == true ? _authUserId : 0}',
+    ];
     try {
       final device = await DeviceService.instance.getDeviceInfo();
       if (device != null && device.isValid) {
         parts.add('dfid=${device.dfid}');
         if (device.mid.isNotEmpty) parts.add('KUGOU_API_MID=${device.mid}');
-        if (device.guid.isNotEmpty) {
-          parts.add('KUGOU_API_GUID=${device.guid}');
-        }
+        if (device.guid.isNotEmpty) parts.add('KUGOU_API_GUID=${device.guid}');
       }
     } catch (_) {}
-
+    if (generation != authGeneration) throw StateError('会话已切换');
     return parts.join(';');
   }
 
-  // ─── 连接测试 ───
-
-  /// 测试 API 地址连通性
-  ///
-  /// 调用 /register/dev 端点检查服务器是否可用。
-  /// 仿 MoeKoeMusic 的 testApiBaseUrl。
   static Future<Map<String, dynamic>> testConnection(String baseUrl) async {
-    final dio = Dio(BaseOptions(
-      baseUrl: baseUrl,
-      connectTimeout: const Duration(seconds: 8),
-      receiveTimeout: const Duration(seconds: 8),
-    ));
+    final dio = Dio(
+      BaseOptions(
+        baseUrl: baseUrl,
+        connectTimeout: const Duration(seconds: 8),
+        receiveTimeout: const Duration(seconds: 8),
+      ),
+    );
     try {
       final response = await dio.get('/register/dev');
       final data = response.data;
       if (data is Map) {
         final inner = data['data'] as Map<String, dynamic>? ?? data;
         final dfid = inner['dfid'] as String?;
-        if (dfid != null && dfid.isNotEmpty) {
-          return {'ok': true, 'dfid': dfid};
-        }
+        if (dfid != null && dfid.isNotEmpty) return {'ok': true, 'dfid': dfid};
         return {'ok': true, 'data': data};
       }
       return {'ok': false, 'error': 'invalid_response'};
     } catch (e) {
       return {'ok': false, 'error': e.toString()};
     }
-  }
-
-  // ─── 私有 ───
-
-  /// 构造不含 host 的请求 URL（/path?key=val），隐藏 IP
-  static String _buildRequestUrl(String path, Map<String, dynamic>? params) {
-    if (params == null || params.isEmpty) return path;
-    final buf = StringBuffer('$path?');
-    bool first = true;
-    params.forEach((k, v) {
-      if (!first) buf.write('&');
-      first = false;
-      buf.write('$k=$v');
-    });
-    return buf.toString();
-  }
-
-  void _checkNeedLogin(dynamic data, {String? requestPath}) {
-    if (data is Map) {
-      final status = data['status'] ?? data['code'];
-      if (status == 20010 || status == '20010') {
-        Log.e('ApiClient', '登录失效 API 20010 | ${requestPath ?? "?"}');
-        // 立即清除过期 token，后续请求不再携带，公开接口可正常访问
-        clearAuth();
-        showErrorDialog(
-          title: '登录失效',
-          errorCode: 'API 20010',
-          message: '登录已过期，请重新登录',
-          detail: requestPath != null ? '请求路径: $requestPath' : null,
-          showLogin: true,
-        );
-        throw const NeedLoginException();
-      }
-    }
-  }
-
-  bool _isNetworkError(DioException e) {
-    return e.type == DioExceptionType.connectionTimeout ||
-        e.type == DioExceptionType.receiveTimeout ||
-        e.type == DioExceptionType.connectionError;
   }
 }

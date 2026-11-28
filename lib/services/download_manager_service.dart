@@ -1,0 +1,458 @@
+// Copyright (c) 2025-2026 mjiutang
+// SPDX-License-Identifier: MIT
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
+
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:ym_lyric/utils/krc_lyric_util.dart';
+
+import '../constants/quality.dart';
+import '../models/song.dart';
+import '../utils/logger.dart';
+import 'music_service.dart';
+
+class DownloadVariant {
+  const DownloadVariant(this.quality, this.hash, this.bytes);
+  final String quality;
+  final String hash;
+  final int bytes;
+
+  static List<DownloadVariant> fromPrivilege(Map<String, dynamic> response) {
+    final tracks = response['quality_vip'];
+    if (tracks is! List || tracks.length != 1 || tracks.single is! Map) {
+      return const [];
+    }
+    final rows = (tracks.single as Map)['qualities'];
+    if (rows is! List) return const [];
+    final result = <String, DownloadVariant>{};
+    for (final row in rows.whereType<Map>()) {
+      final quality = row['quality']?.toString() ?? '';
+      final hash = row['hash']?.toString().toLowerCase() ?? '';
+      final bytes = int.tryParse('${row['size']}') ?? 0;
+      if (!Quality.levels.contains(quality) ||
+          row['exists'] != true ||
+          row['obtainable'] != true ||
+          row['free_listen'] != false ||
+          row['need_vip'] != false ||
+          row['privilege'] != 0 ||
+          !RegExp(r'^[a-f0-9]{32}$').hasMatch(hash) ||
+          bytes <= 0) {
+        continue;
+      }
+      result.putIfAbsent(quality, () => DownloadVariant(quality, hash, bytes));
+    }
+    return [
+      for (final quality in Quality.levels.reversed)
+        if (result.containsKey(quality)) result[quality]!,
+    ];
+  }
+}
+
+class DownloadedTrack {
+  const DownloadedTrack._(this.directory, this._record);
+
+  final Directory directory;
+  final Map<String, dynamic> _record;
+  String get title => _record['name'] as String;
+  String get quality => _record['quality'] as String;
+  String get format => _record['format'] as String;
+  String? get sourceHash => _record['hash'] as String?;
+  bool get hasCover => _asset('cover.img').existsSync();
+  bool get hasLyrics =>
+      _asset('lyrics.krc').existsSync() || _asset('lyrics.lrc').existsSync();
+  File _asset(String name) => File(p.join(directory.path, name));
+  File get _audio => _asset('audio.$format');
+
+  Song toSong() => Song(
+    id: _record['id'] as int,
+    mixSongId: _record['mixSongId'] as int?,
+    name: title,
+    artists: List<String>.from(_record['artists'] as List),
+    albumName: _record['album'] as String?,
+    albumId: _record['albumId'] as int,
+    duration: _record['duration'] as int,
+    hash: sourceHash,
+    filePath: _audio.path,
+    qualities: {quality: _audio.path},
+    albumCoverUrl: hasCover
+        ? p.toUri(_asset('cover.img').path).toString()
+        : null,
+    offlineKrcPath: _asset('lyrics.krc').existsSync()
+        ? _asset('lyrics.krc').path
+        : null,
+    lyrics: _readLrc(),
+  );
+
+  String? _readLrc() {
+    try {
+      final file = _asset('lyrics.lrc');
+      return file.existsSync() ? file.readAsStringSync() : null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+}
+
+class DownloadManagerService extends ChangeNotifier {
+  DownloadManagerService(
+    this._music, {
+    Future<Directory> Function()? documents,
+    Dio? media,
+  }) : _documents = documents ?? getApplicationDocumentsDirectory,
+       _media =
+           media ??
+           Dio(
+             BaseOptions(
+               connectTimeout: const Duration(seconds: 12),
+               receiveTimeout: const Duration(seconds: 30),
+             ),
+           );
+
+  static const _formats = {'mp3', 'flac', 'ogg', 'm4a', 'wav', 'aac', 'opus'};
+  static final _keyPattern = RegExp(r'^[a-f0-9]{64}$');
+  final MusicService _music;
+  final Future<Directory> Function() _documents;
+  final Dio _media;
+  List<DownloadedTrack> _tracks = const [];
+  List<DownloadedTrack> get tracks => _tracks;
+  bool get isBusy => _busy;
+  double? get progress => _progress;
+  String? get activeTitle => _activeTitle;
+  bool get loading => _loading != null;
+  bool get loadFailed => _loadFailed;
+  Future<void>? _loading;
+  bool _loadFailed = false;
+  bool _loaded = false;
+  bool _busy = false;
+  bool _disposed = false;
+  double? _progress;
+  String? _activeTitle;
+  CancelToken? _cancelToken;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<Directory> _root() async => Directory(
+    p.join((await _documents()).path, 'offline_music'),
+  ).create(recursive: true);
+
+  Future<void> load({bool refresh = false}) {
+    if (_loading != null) return _loading!;
+    if (_loaded && !refresh) return Future.value();
+    final pending = _scan();
+    _loading = pending;
+    _notify();
+    return pending;
+  }
+
+  Future<void> _scan() async {
+    try {
+      final tracks = <DownloadedTrack>[];
+      await for (final entry in (await _root()).list(followLinks: false)) {
+        if (entry is! Directory ||
+            !_keyPattern.hasMatch(p.basename(entry.path))) {
+          continue;
+        }
+        try {
+          final file = File(p.join(entry.path, 'track.json'));
+          if (await file.length() > 64 * 1024) continue;
+          final record = jsonDecode(await file.readAsString());
+          if (record is! Map<String, dynamic> ||
+              !_formats.contains(record['format']) ||
+              !Quality.levels.contains(record['quality'])) {
+            continue;
+          }
+          final track = DownloadedTrack._(entry, record);
+          track.toSong();
+          if (await track._audio.length() == record['bytes']) tracks.add(track);
+        } catch (_) {
+          continue;
+        }
+      }
+      tracks.sort(
+        (a, b) => (b._record['downloadedAt'] as int? ?? 0).compareTo(
+          a._record['downloadedAt'] as int? ?? 0,
+        ),
+      );
+      _tracks = List.unmodifiable(tracks);
+      _loaded = true;
+      _loadFailed = false;
+    } catch (_) {
+      _loadFailed = true;
+    } finally {
+      _loading = null;
+      _notify();
+    }
+  }
+
+  Future<List<DownloadVariant>> variantsFor(Song song) async {
+    final hash = song.hash;
+    if (song.isLocal || hash == null || hash.trim().isEmpty) return const [];
+    return DownloadVariant.fromPrivilege(await _music.getPrivilegeLite(hash));
+  }
+
+  DownloadedTrack? existing(Song song, String quality) {
+    final hash = song.hash?.toLowerCase();
+    if (hash == null) return null;
+    for (final track in _tracks) {
+      if (track.sourceHash == hash && track.quality == quality) return track;
+    }
+    return null;
+  }
+
+  Future<DownloadedTrack> save(Song song, DownloadVariant variant) async {
+    if (_busy) throw StateError('Download in progress');
+    _busy = true;
+    _activeTitle = song.name;
+    final token = _cancelToken = CancelToken();
+    _notify();
+    Directory? staging;
+    try {
+      await load();
+      final cached = existing(song, variant.quality);
+      if (cached != null) return cached;
+      final available = await variantsFor(song);
+      final selected = available.firstWhere(
+        (v) =>
+            v.quality == variant.quality &&
+            v.hash == variant.hash &&
+            v.bytes == variant.bytes,
+      );
+      final resolve = await _music.getSongUrl(
+        song.id,
+        hash: selected.hash,
+        quality: selected.quality,
+      );
+      final format = resolve.type.toLowerCase();
+      final uri = _networkUri(resolve.url);
+      if (uri == null || !_formats.contains(format)) {
+        throw const FormatException('Audio format unavailable');
+      }
+      final root = await _root();
+      final hash = song.hash!.toLowerCase();
+      final key = sha256
+          .convert(utf8.encode('$hash/${selected.quality}'))
+          .toString();
+      staging = await root.createTemp('pending-');
+      final audio = File(p.join(staging.path, 'audio.$format'));
+      await _media.downloadUri(
+        uri,
+        audio.path,
+        cancelToken: token,
+        onReceiveProgress: (received, _) {
+          if (received > selected.bytes) token.cancel('Too many bytes');
+          final next = (received / selected.bytes).clamp(0.0, 1.0);
+          if (_progress == null || (next - _progress!).abs() >= .01) {
+            _progress = next;
+            _notify();
+          }
+        },
+      );
+      // 大小是硬性校验：截断或错档位一律丢弃。上游 quality hash 未必就是文件
+      // MD5，因此哈希只在能对上时才算通过，对不上留痕但不阻断可用下载。
+      if (await audio.length() != selected.bytes) {
+        throw const FormatException('Incomplete rendition');
+      }
+      final digest = (await md5.bind(audio.openRead()).first).toString();
+      if (digest != selected.hash) {
+        Log.w(
+          'download_manager',
+          '音质哈希与文件摘要不一致，按大小校验通过继续',
+        );
+      }
+      final record = <String, dynamic>{
+        'id': song.id,
+        'mixSongId': song.mixSongId,
+        'name': song.name,
+        'artists': song.artists,
+        'album': song.albumName,
+        'albumId': song.albumId,
+        'duration': song.duration,
+        'hash': hash,
+        'quality': selected.quality,
+        'format': format,
+        'bytes': selected.bytes,
+        'downloadedAt': DateTime.now().millisecondsSinceEpoch,
+        'coverUrl': song.albumCoverUrl,
+      };
+      await File(
+        p.join(staging.path, 'track.json'),
+      ).writeAsString(jsonEncode(record), flush: true);
+      final destination = Directory(p.join(root.path, key));
+      if (await destination.exists()) {
+        throw const FileSystemException('Download directory already exists');
+      }
+      final track = DownloadedTrack._(
+        await staging.rename(destination.path),
+        record,
+      );
+      staging = null;
+      _tracks = List.unmodifiable([track, ..._tracks]);
+      _notify();
+      await _attachments(track, token);
+      return track;
+    } finally {
+      if (staging != null && p.basename(staging.path).startsWith('pending-')) {
+        try {
+          await staging.delete(recursive: true);
+        } on FileSystemException {
+          /* No playable entry was committed. */
+        }
+      }
+      _done();
+    }
+  }
+
+  Future<void> fillAttachments(DownloadedTrack track) async {
+    if (_busy || !_tracks.contains(track)) return;
+    _busy = true;
+    _activeTitle = track.title;
+    final token = _cancelToken = CancelToken();
+    _notify();
+    try {
+      await _attachments(track, token);
+    } finally {
+      _done();
+    }
+  }
+
+  void _done() {
+    _busy = false;
+    _progress = null;
+    _activeTitle = null;
+    _cancelToken = null;
+    _notify();
+  }
+
+  Future<void> _attachments(DownloadedTrack track, CancelToken token) async {
+    await Future.wait([_cover(track, token), _lyrics(track, token)]);
+    _notify();
+  }
+
+  Future<void> _cover(DownloadedTrack track, CancelToken token) async {
+    if (track.hasCover || token.isCancelled) return;
+    final uri = _networkUri(track._record['coverUrl'] as String?);
+    if (uri == null) return;
+    final coverToken = CancelToken();
+    try {
+      final response = await _media.getUri<ResponseBody>(
+        uri,
+        cancelToken: coverToken,
+        options: Options(responseType: ResponseType.stream),
+      );
+      if (response.data == null) return;
+      final contentType =
+          response.headers.value(Headers.contentTypeHeader) ?? '';
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in response.data!.stream) {
+        if (token.isCancelled ||
+            bytes.length + chunk.length > 2 * 1024 * 1024 ||
+            !contentType.startsWith('image/')) {
+          coverToken.cancel();
+          return;
+        }
+        bytes.add(chunk);
+      }
+      if (bytes.isNotEmpty && !token.isCancelled) {
+        await _writeAsset(track._asset('cover.img'), bytes.takeBytes());
+      }
+    } catch (_) {
+      /* Audio remains playable without cover art. */
+    }
+  }
+
+  Future<void> _lyrics(DownloadedTrack track, CancelToken token) async {
+    if (track.hasLyrics || token.isCancelled || track.sourceHash == null) {
+      return;
+    }
+    try {
+      final result = await _music.searchLyricByHash(
+        track.sourceHash!,
+        keywords: track.title,
+      );
+      final data = result['data'] is Map ? result['data'] as Map : result;
+      final candidates = data['candidates'];
+      if (candidates is! List ||
+          candidates.isEmpty ||
+          candidates.first is! Map) {
+        return;
+      }
+      final first = candidates.first as Map;
+      final id = int.tryParse('${first['id']}');
+      final key = first['accesskey'];
+      if (id == null || key is! String || key.isEmpty || token.isCancelled) {
+        return;
+      }
+      try {
+        final krc = await _music.fetchKrcContent(id, key);
+        if (krc.isNotEmpty &&
+            krc.length < 256 * 1024 &&
+            KrcLyricUtil.parseLyrics(krc).krcLyricList.isNotEmpty &&
+            !token.isCancelled) {
+          await _writeAsset(track._asset('lyrics.krc'), krc);
+          return;
+        }
+      } catch (_) {
+        /* Fall back to plain LRC. */
+      }
+      final lrc = await _music.fetchLyricContent(id, key);
+      if (lrc.trim().isNotEmpty &&
+          lrc.length < 256 * 1024 &&
+          !token.isCancelled) {
+        await _writeAsset(track._asset('lyrics.lrc'), utf8.encode(lrc));
+      }
+    } catch (_) {
+      /* Audio remains playable without lyrics. */
+    }
+  }
+
+  Future<void> _writeAsset(File destination, List<int> bytes) async {
+    final temporary = File('${destination.path}.pending');
+    await temporary.writeAsBytes(bytes, flush: true);
+    await temporary.rename(destination.path);
+  }
+
+  Future<void> remove(DownloadedTrack track) async {
+    if (_busy || !_tracks.contains(track)) return;
+    _busy = true;
+    _notify();
+    try {
+      final root = await _root();
+      if (p.dirname(track.directory.path) != root.path ||
+          !_keyPattern.hasMatch(p.basename(track.directory.path))) {
+        throw const FileSystemException('Unexpected download location');
+      }
+      await track.directory.delete(recursive: true);
+      _tracks = List.unmodifiable(_tracks.where((item) => item != track));
+    } finally {
+      _done();
+    }
+  }
+
+  static Uri? _networkUri(String? value) {
+    if (value == null || value.isEmpty) return null;
+    final uri = Uri.tryParse(value.startsWith('//') ? 'https:$value' : value);
+    if (uri == null ||
+        !(uri.scheme == 'https' || uri.scheme == 'http') ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return null;
+    }
+    return uri;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _cancelToken?.cancel();
+    _media.close(force: true);
+    super.dispose();
+  }
+}

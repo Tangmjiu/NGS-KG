@@ -17,6 +17,7 @@ import 'providers/liked_songs_provider.dart';
 import 'services/api_client.dart';
 import 'services/api_config.dart';
 import 'services/music_service.dart';
+import 'services/download_manager_service.dart';
 import 'services/auth_service.dart';
 import 'services/notification_service.dart';
 import 'services/cache_service.dart';
@@ -85,7 +86,11 @@ Future<void> main() async {
   final audioSettings = AudioSettingsProvider()..init();
   final watchThemeProvider = WatchThemeProvider()..init();
   final likedSongs = LikedSongsProvider(musicService);
-  final authProvider = AuthProvider(authService, likedSongs: likedSongs);
+  final authProvider = AuthProvider(
+    authService,
+    likedSongs: likedSongs,
+    musicService: musicService,
+  );
 
   unawaited(authProvider.ready.then((_) {
     Log.i('watch_main', 'AuthProvider ready, user=${authProvider.isLoggedIn}');
@@ -96,6 +101,9 @@ Future<void> main() async {
     MultiProvider(
       providers: [
         Provider<MusicService>.value(value: musicService),
+        ChangeNotifierProvider(
+          create: (_) => DownloadManagerService(musicService)..load(),
+        ),
         Provider<AuthService>.value(value: authService),
         ChangeNotifierProvider.value(value: audioSettings),
         ChangeNotifierProvider.value(value: watchThemeProvider),

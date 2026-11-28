@@ -21,6 +21,8 @@
 
     <!-- 本地音乐读取 -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <!-- 蓝牙音频设备（A2DP 状态监听、设备名/电量读取） -->
     <uses-permission android:name="android.permission.BLUETOOTH"

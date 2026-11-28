@@ -10,6 +10,7 @@ import 'package:wear_plus/wear_plus.dart';
 import 'package:wearable_rotary/wearable_rotary.dart';
 
 import '../../providers/player_provider.dart';
+import '../../services/song_comments_service.dart';
 import '../utils/format.dart';
 import '../utils/watch_layout.dart';
 import '../utils/watch_motion.dart';
@@ -20,6 +21,10 @@ import '../widgets/watch_scaffold.dart';
 import '../widgets/watch_transport_face.dart';
 import 'lyrics_screen.dart';
 import 'queue_screen.dart';
+import 'song_comments_screen.dart';
+import 'downloaded_tracks_screen.dart';
+
+final _songCommentsService = SongCommentsService();
 
 class WatchPlayerScreen extends StatefulWidget {
   const WatchPlayerScreen({super.key});
@@ -240,6 +245,38 @@ class _PlayerOptionsState extends State<_PlayerOptions> {
                     trailing: SizedBox.square(
                       dimension: 48,
                       child: WatchLikeButton(song: song),
+                    ),
+                  ),
+                if (song != null &&
+                    !song.isLocal &&
+                    song.hash?.isNotEmpty == true)
+                  RoundListTile(
+                    title: '下载到手表',
+                    leading: const SizedBox(
+                      height: 38,
+                      child: Icon(Icons.download_rounded),
+                    ),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            WatchDownloadManagementScreen(song: song),
+                      ),
+                    ),
+                  ),
+                if (song != null && !song.isLocal && (song.mixSongId ?? 0) > 0)
+                  RoundListTile(
+                    title: '歌曲评论',
+                    leading: const SizedBox(
+                      height: 38,
+                      child: Icon(Icons.chat_bubble_outline_rounded),
+                    ),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => WatchSongCommentsScreen(
+                          song: song,
+                          service: _songCommentsService,
+                        ),
+                      ),
                     ),
                   ),
                 if (!player.isFmMode)

@@ -10,7 +10,9 @@ import 'package:provider/provider.dart';
 import 'package:wear_plus/wear_plus.dart';
 import 'package:wearable_rotary/wearable_rotary.dart';
 
+import '../providers/auth_provider.dart';
 import '../providers/player_provider.dart';
+import '../utils/error_dialog.dart';
 import '../utils/navigation.dart';
 import 'screens/hubs.dart';
 import 'screens/onboarding_screen.dart';
@@ -60,6 +62,26 @@ class _NGSKGWearAppState extends State<NGSKGWearApp> {
               debugShowCheckedModeBanner: false,
               darkTheme: buildWatchTheme(themeProvider.colorSeed),
               themeMode: ThemeMode.dark,
+              builder: (context, child) {
+                final auth = context.watch<AuthProvider>();
+                final notice = auth.expirationNotice;
+                if (notice != null) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (!mounted ||
+                        navKey.currentContext == null ||
+                        !auth.consumeExpirationNotice(notice)) {
+                      return;
+                    }
+                    showErrorDialog(
+                      title: '登录失效',
+                      message: '登录已过期，请重新登录。',
+                      errorCode: 'AUTH_EXPIRED',
+                      showLogin: true,
+                    );
+                  });
+                }
+                return child ?? const SizedBox.shrink();
+              },
               home: done == null
                   ? const Scaffold(backgroundColor: Colors.black)
                   : done

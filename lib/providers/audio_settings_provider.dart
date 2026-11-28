@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../constants/quality.dart';
+import '../services/network_type_service.dart';
 import '../utils/logger.dart';
 
 /// 音频设置：WiFi / 蜂窝 / 下载 三套独立音质
@@ -108,11 +110,13 @@ class AudioSettingsProvider extends ChangeNotifier {
 
   /// 获取当前网络应使用的音质上限
   /// [isWifi]：是否 WiFi 网络
-  String getEffectiveQuality(bool isWifi) {
-    if (_smartMode) {
-      // 智能模式：WiFi 用用户设定的 WiFi 音质上限，蜂窝按用户设定
-      return isWifi ? _wifiQuality : _cellularQuality;
-    }
-    return isWifi ? _wifiQuality : _cellularQuality;
-  }
+  String getEffectiveQuality(bool isWifi) => getEffectiveQualityForNetwork(
+    isWifi ? ActiveNetworkType.wifi : ActiveNetworkType.cellular,
+  );
+
+  /// Wi-Fi 使用独立 Wi-Fi 档位，蜂窝及其他网络使用保守的蜂窝档位。
+  String getEffectiveQualityForNetwork(ActiveNetworkType network) =>
+      Quality.normalize(
+        network == ActiveNetworkType.wifi ? _wifiQuality : _cellularQuality,
+      );
 }

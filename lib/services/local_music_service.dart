@@ -1,9 +1,9 @@
 import 'dart:io';
-import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:on_audio_query/on_audio_query.dart';
 import '../utils/logger.dart';
 import '../models/local_song.dart';
 import 'metadata_reader.dart';
@@ -16,7 +16,16 @@ class LocalMusicService {
     '.aac',
     '.ogg',
     '.wma',
-    '.m4a'
+    '.m4a',
+    '.opus',
+    '.ape',
+    '.dsd',
+    '.dff',
+    '.aiff',
+    '.alac',
+    '.mka',
+    '.tta',
+    '.amr',
   ];
   static const _persistedDirsKey = 'local_music_folders';
 
@@ -24,7 +33,7 @@ class LocalMusicService {
 
   Future<List<LocalSong>> scanMusic() async {
     if (Platform.isAndroid) {
-      return _scanAndroid();
+      return scanAndroid();
     }
     return _scanLegacy();
   }
@@ -50,69 +59,178 @@ class LocalMusicService {
     await prefs.setStringList(_persistedDirsKey, dirs);
   }
 
-  // ─── Android: MediaStore via on_audio_query ─────────────────
+  // ─── Android: MediaStore ─────────────────────────────────────
 
-  Future<List<LocalSong>> _scanAndroid() async {
-    final audioQuery = OnAudioQuery();
+  static const _androidChannel = MetadataReader.channel;
 
-    // 权限检查 & 请求
-    final hasPermission = await audioQuery.permissionsStatus();
-    if (!hasPermission) {
-      final req = await audioQuery.permissionsRequest();
-      if (!req) return [];
-    }
-
-    // 批量查询（不含封面/歌词，仅元数据）
-    final raw = await audioQuery.querySongs(
-      sortType: null,
-      orderType: OrderType.ASC_OR_SMALLER,
-      uriType: UriType.EXTERNAL,
-      ignoreCase: true,
+  @visibleForTesting
+  Future<List<LocalSong>> scanAndroid() async {
+    final raw = await _androidChannel.invokeListMethod<Map<dynamic, dynamic>>(
+      'scanMediaStore',
     );
+    if (raw == null) return [];
 
-    // 加载用户自定义扫描目录，如有则过滤 MediaStore 结果
-    final customDirs = await getPersistedDirs();
-    final hasCustomDirs = customDirs.isNotEmpty;
+    // 自定义目录可填写目录本身或 MediaStore 的 content URI；不会用
+    // DATA 列作为实际播放位置（Android 10+ 受限存储上可能为空）。
+    final customDirs = (await getPersistedDirs()).map((dir) {
+      if (Uri.tryParse(dir)?.scheme == 'content') return dir.toLowerCase();
+      return p.normalize(dir).toLowerCase();
+    }).toList();
 
-    final songs = <LocalSong>[];
-    for (final s in raw) {
-      final title = s.title;
-      final data = s.data;
-      if (title.isEmpty) continue;
-      if (data.isEmpty) continue;
-      // 用户自定义目录模式下，跳过不在指定目录的文件
-      if (hasCustomDirs && !customDirs.any((d) => data.startsWith(d))) continue;
+    final songs = List<LocalSong?>.filled(raw.length, null);
+    var nextIndex = 0;
+    Future<void> scanWorker() async {
+      while (true) {
+        final index = nextIndex++;
+        if (index >= raw.length) return;
+        final record = Map<String, dynamic>.from(raw[index]);
+        final uri = record['uri'] as String?;
+        final displayName = record['displayName'] as String?;
+        if (uri == null || displayName == null || displayName.isEmpty) continue;
+        final sourcePath = record['sourcePath'] as String?;
+        final relativePath = record['relativePath'] as String?;
+        if (customDirs.isNotEmpty &&
+            !_matchesCustomDir(
+              uri: uri,
+              sourcePath: sourcePath,
+              relativePath: relativePath,
+              directories: customDirs,
+            )) {
+          continue;
+        }
 
-      final ext = p.extension(data).toLowerCase();
-      if (!_audioExtensions.contains(ext)) continue;
-
-      final codec = _detectCodec(ext);
-
-      // 文件夹封面（快速检查，不走 MMR）
-      String? coverPath = await _findFolderCover(data);
-
-      // 之前缓存的封面
-      coverPath ??= await _findCachedCover(data);
-
-      // 配套 .lrc 歌词
-      String? lyrics = await _readCompanionLrc(data);
-
-      songs.add(LocalSong(
-        title: title,
-        artist: s.artist,
-        album: s.album,
-        filePath: data,
-        mediaStoreId: s.id,
-        size: s.size,
-        duration: (s.duration ?? 0) ~/ 1000,
-        codec: codec,
-        bitrate: _estimateBitrate(codec),
-        lyrics: lyrics,
-        albumCoverPath: coverPath,
-      ));
+        final ext = p.extension(displayName).toLowerCase();
+        if (!_audioExtensions.contains(ext)) continue;
+        final meta = await _readAndroidMetadata(uri, sourcePath);
+        String? coverPath;
+        final embeddedCover = meta?.albumArt;
+        if (embeddedCover != null && embeddedCover.isNotEmpty) {
+          coverPath = await MetadataReader.cacheAlbumArt(uri, embeddedCover);
+        }
+        if (coverPath == null && sourcePath != null && sourcePath.isNotEmpty) {
+          coverPath = await _findFolderCover(sourcePath);
+          coverPath ??= await _findCachedCover(sourcePath);
+        }
+        final lyrics = await _readAndroidCompanionLyrics(
+          sourcePath: sourcePath,
+          displayName: displayName,
+          relativePath: relativePath,
+        );
+        songs[index] = mapMediaStoreRecord(
+          record,
+          metadata: meta,
+          companionLyrics: lyrics,
+          coverPath: coverPath,
+        );
+      }
     }
 
-    return songs;
+    // Keep MediaStore sort order while allowing a few retrievers to run at once.
+    await Future.wait(List.generate(4, (_) => scanWorker()));
+    return songs.whereType<LocalSong>().toList();
+  }
+
+  /// Maps a native MediaStore row plus the metadata already read for it into
+  /// the exact model used by the list and playback queue.
+  @visibleForTesting
+  static LocalSong? mapMediaStoreRecord(
+    Map<String, dynamic> record, {
+    AudioMetadata? metadata,
+    String? companionLyrics,
+    String? coverPath,
+  }) {
+    final uri = record['uri'] as String?;
+    final displayName = record['displayName'] as String?;
+    if (uri == null || displayName == null || displayName.isEmpty) return null;
+    final extension = p.extension(displayName).toLowerCase();
+    if (!_audioExtensions.contains(extension)) return null;
+
+    final codec = _detectCodec(extension);
+    final durationMs = metadata?.durationMs ?? 0;
+    return LocalSong(
+      title:
+          _nonEmpty(metadata?.title) ??
+          _nonEmpty(record['title'] as String?) ??
+          p.basenameWithoutExtension(displayName),
+      artist:
+          _nonEmpty(metadata?.artist) ?? _nonEmpty(record['artist'] as String?),
+      album:
+          _nonEmpty(metadata?.album) ?? _nonEmpty(record['album'] as String?),
+      filePath: uri,
+      sourcePath: record['sourcePath'] as String?,
+      relativePath: record['relativePath'] as String?,
+      mediaStoreId: (record['id'] as num?)?.toInt(),
+      size: (record['size'] as num?)?.toInt() ?? 0,
+      duration:
+          (durationMs > 0
+              ? durationMs
+              : (record['duration'] as num?)?.toInt() ?? 0) ~/
+          1000,
+      codec: codec,
+      bitrate: metadata?.bitrate ?? _estimateBitrate(codec),
+      lyrics: _nonEmpty(companionLyrics) ?? _nonEmpty(metadata?.lyrics),
+      albumCoverPath: coverPath,
+    );
+  }
+
+  static bool _matchesCustomDir({
+    required String uri,
+    required String? sourcePath,
+    required String? relativePath,
+    required List<String> directories,
+  }) {
+    final uriLower = uri.toLowerCase();
+    final path = sourcePath == null
+        ? null
+        : p.normalize(sourcePath).toLowerCase();
+    final relative = relativePath == null
+        ? null
+        : p.normalize(relativePath).toLowerCase();
+    return directories.any((rawDir) {
+      final dir = rawDir.toLowerCase();
+      if (uriLower == dir) return true;
+      if (path != null && (path == dir || p.isWithin(dir, path))) return true;
+      final relativeDir = dir
+          .replaceAll('\\', '/')
+          .replaceFirst(RegExp(r'^/+'), '');
+      if (relative != null &&
+          relativeDir.isNotEmpty &&
+          (relative == relativeDir || relative.startsWith('$relativeDir/'))) {
+        return true;
+      }
+      return uriLower.startsWith(dir);
+    });
+  }
+
+  static String? _nonEmpty(String? value) =>
+      value == null || value.trim().isEmpty ? null : value.trim();
+
+  static Future<AudioMetadata?> _readAndroidMetadata(
+    String uri,
+    String? sourcePath,
+  ) async {
+    final metadata = await MetadataReader.readSource(uri);
+    if (metadata != null || sourcePath == null || sourcePath.isEmpty) {
+      return metadata;
+    }
+    return MetadataReader.readSource(sourcePath);
+  }
+
+  static Future<String?> _readAndroidCompanionLyrics({
+    required String? sourcePath,
+    required String displayName,
+    required String? relativePath,
+  }) async {
+    try {
+      return await _androidChannel.invokeMethod<String>('readCompanionLyrics', {
+        'sourcePath': sourcePath,
+        'displayName': displayName,
+        'relativePath': relativePath,
+      });
+    } catch (e, s) {
+      Log.e('local_music_service', 'lrc read error', e, s);
+      return null;
+    }
   }
 
   // ─── Windows fallback: filesystem crawl + per-file MMR ──────
@@ -131,13 +249,13 @@ class LocalMusicService {
     if (Platform.isWindows) {
       final userProfile = Platform.environment['USERPROFILE'];
       if (userProfile != null && userProfile.isNotEmpty) {
-        dirs.add(Directory('$userProfile\\Music'));
-        dirs.add(Directory('$userProfile\\Downloads'));
+        dirs.add(Directory(p.join(userProfile, 'Music')));
+        dirs.add(Directory(p.join(userProfile, 'Downloads')));
       }
     }
     try {
       final appDir = await getApplicationDocumentsDirectory();
-      dirs.add(Directory('${appDir.path}/music'));
+      dirs.add(Directory(p.join(appDir.path, 'music')));
     } catch (e, s) {
       Log.e('local_music_service', 'error', e, s);
     }
@@ -185,7 +303,10 @@ class LocalMusicService {
               bitrate = meta.bitrate!;
             }
             if (meta.albumArt != null && meta.albumArt!.isNotEmpty) {
-              coverCachePath = await _cacheAlbumArt(entry.path, meta.albumArt!);
+              coverCachePath = await MetadataReader.cacheAlbumArt(
+                entry.path,
+                meta.albumArt!,
+              );
             }
           }
           coverCachePath ??= await _findFolderCover(entry.path);
@@ -214,18 +335,20 @@ class LocalMusicService {
           }
 
           final stat = await entry.stat();
-          results.add(LocalSong(
-            title: title,
-            artist: artist,
-            album: album,
-            filePath: entry.path,
-            size: stat.size,
-            duration: duration,
-            codec: codec,
-            bitrate: bitrate,
-            lyrics: lyrics,
-            albumCoverPath: coverCachePath,
-          ));
+          results.add(
+            LocalSong(
+              title: title,
+              artist: artist,
+              album: album,
+              filePath: entry.path,
+              size: stat.size,
+              duration: duration,
+              codec: codec,
+              bitrate: bitrate,
+              lyrics: lyrics,
+              albumCoverPath: coverCachePath,
+            ),
+          );
         }
       }
     } catch (e, s) {
@@ -250,7 +373,7 @@ class LocalMusicService {
       'Cover.jpg',
       'Front.jpg',
       'Folder.jpg',
-      'AlbumArtSmall.jpg'
+      'AlbumArtSmall.jpg',
     ];
     for (final name in candidates) {
       final candidate = p.join(dir, name);
@@ -309,22 +432,6 @@ class LocalMusicService {
         return 1411;
       default:
         return 0;
-    }
-  }
-
-  static Future<String?> _cacheAlbumArt(
-      String audioPath, Uint8List artData) async {
-    try {
-      final cacheDir = await getTemporaryDirectory();
-      final baseName = p.basenameWithoutExtension(audioPath);
-      final cacheFile = File('${cacheDir.path}/album_art_$baseName.jpg');
-      if (!await cacheFile.exists()) {
-        await cacheFile.writeAsBytes(artData);
-      }
-      return cacheFile.path;
-    } catch (e, s) {
-      Log.e('local_music_service', 'cover cache error', e, s);
-      return null;
     }
   }
 }

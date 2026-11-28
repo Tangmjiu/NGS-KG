@@ -1,4 +1,6 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
 import '../models/local_song.dart';
 import '../models/song.dart';
 import '../services/local_music_service.dart';
@@ -53,6 +55,10 @@ class LocalMusicProvider extends ChangeNotifier {
       _scanned = true;
       _applyFilterAndSort();
       _status = _songs.isEmpty ? '未找到本地音乐' : '找到 ${_songs.length} 首';
+    } on PlatformException catch (e, s) {
+      Log.e('local_music_provider', 'scan error', e, s);
+      _error = e.code == 'PERMISSION_DENIED' ? '请允许读取本地音乐' : '扫描失败';
+      _status = _error!;
     } catch (e, s) {
       Log.e('local_music_provider', 'scan error', e, s);
       _error = '扫描失败';
@@ -74,18 +80,29 @@ class LocalMusicProvider extends ChangeNotifier {
     if (idx == -1) return;
 
     // 使用 MMR 返回的数据构建更新后的 LocalSong
-    final coverPath = meta.albumCoverCachePath ??
+    final coverPath =
+        meta.albumCoverCachePath ??
         await MetadataReader.cachedCoverPath(song.filePath) ??
         song.albumCoverPath;
 
     final updated = LocalSong(
-      title: song.title,
-      artist: song.artist,
-      album: song.album,
+      title: meta.title?.trim().isNotEmpty == true
+          ? meta.title!.trim()
+          : song.title,
+      artist: meta.artist?.trim().isNotEmpty == true
+          ? meta.artist!.trim()
+          : song.artist,
+      album: meta.album?.trim().isNotEmpty == true
+          ? meta.album!.trim()
+          : song.album,
       filePath: song.filePath,
+      sourcePath: song.sourcePath,
+      relativePath: song.relativePath,
       mediaStoreId: song.mediaStoreId,
       size: song.size,
-      duration: meta.durationMs > 0 ? (meta.durationMs / 1000).round() : song.duration,
+      duration: meta.durationMs > 0
+          ? (meta.durationMs / 1000).round()
+          : song.duration,
       bitrate: meta.bitrate ?? song.bitrate,
       codec: song.codec,
       lyrics: meta.lyrics ?? song.lyrics,

@@ -23,27 +23,38 @@ class User {
       case 1:
         return '付费音乐包';
       case 6:
-        return '豪华VIP';
+        return '超级 VIP';
       default:
-        return 'VIP $vipType';
+        return 'VIP';
     }
   }
 
   factory User.fromJson(Map<String, dynamic> json) {
     return User(
-      userId: json['userId'] as int? ?? json['userid'] as int?,
+      userId: _asInt(json['userId']) ?? _asInt(json['userid']),
       nickname: json['nickname'] as String?,
-      avatarUrl: json['avatarUrl'] as String? ?? json['pic'] as String?,
+      avatarUrl:
+          json['avatarUrl'] as String? ??
+          json['pic'] as String? ??
+          json['avatar'] as String?,
       token: json['token'] as String?,
-      vipType: json['vip_type'] as int?,
-      isVip: json['is_vip'] as int?,
+      vipType: _asInt(json['vip_type']),
+      isVip: _asInt(json['is_vip']),
     );
   }
 
+  static int? _asInt(Object? value) => switch (value) {
+    final int number => number,
+    final String text => int.tryParse(text),
+    _ => null,
+  };
+
   Map<String, dynamic> toJson() => {
-        if (userId != null) 'userId': userId,
-        if (nickname != null) 'nickname': nickname,
-        if (avatarUrl != null) 'avatarUrl': avatarUrl,
-        if (token != null) 'token': token,
-      };
+    if (userId != null) 'userId': userId,
+    if (nickname != null) 'nickname': nickname,
+    if (avatarUrl != null) 'avatarUrl': avatarUrl,
+    if (token != null) 'token': token,
+    if (vipType != null) 'vip_type': vipType,
+    if (isVip != null) 'is_vip': isVip,
+  };
 }

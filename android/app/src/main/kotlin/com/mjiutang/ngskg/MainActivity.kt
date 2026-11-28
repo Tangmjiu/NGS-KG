@@ -3,13 +3,15 @@
 
 package com.mjiutang.ngskg
 
+import android.content.ContentValues
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.os.Environment
 import android.os.IBinder
+import android.provider.MediaStore
 import android.view.MotionEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -17,6 +19,7 @@ import io.flutter.plugin.common.BasicMessageChannel
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StringCodec
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -34,7 +37,6 @@ class MainActivity : FlutterActivity() {
         var lastService: PlaybackService? = null
     }
 
-    private val CHANNEL_METADATA = "com.mjiutang.ngskg/metadata"
     private val CHANNEL_MEDIA = "com.mjiutang.ngskg/media_session"
     private val CHANNEL_DEVICE = "com.mjiutang.ngskg/device"
     private val CHANNEL_AUDIO_ROUTE = "com.mjiutang.ngskg/audio_route"
@@ -73,29 +75,8 @@ class MainActivity : FlutterActivity() {
         startForegroundService(serviceIntent)
         bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE)
 
-        // 读取本地音乐元数据
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            CHANNEL_METADATA
-        ).setMethodCallHandler { call, result ->
-            if (call.method == "readMetadata") {
-                val path = call.argument<String>("path")
-                if (path == null) {
-                    result.error("INVALID_ARG", "path required", null)
-                    return@setMethodCallHandler
-                }
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        val meta = readMetadata(path)
-                        result.success(meta)
-                    } catch (e: Exception) {
-                        result.error("READ_FAILED", e.message, null)
-                    }
-                }
-            } else {
-                result.notImplemented()
-            }
-        }
+        flutterEngine.plugins.add(LocalAudioMetadata())
+        WatchNetworkChannel.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
 
         // 媒体播放控制（来自 Flutter 的元数据和状态更新）
         MethodChannel(
@@ -206,6 +187,21 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "getDeviceInfo" -> result.success(getDeviceInfoMap())
+                "saveReport" -> {
+                    val name = call.argument<String>("name")
+                    val text = call.argument<String>("text")
+                    if (name == null || !Regex("ngskg_watch_log_[0-9]+\\.txt").matches(name) || text == null) {
+                        result.error("INVALID_REPORT", "Invalid report", null)
+                        return@setMethodCallHandler
+                    }
+                    CoroutineScope(Dispatchers.IO).launch {
+                        try {
+                            result.success(saveLogReport(name, text))
+                        } catch (_: Exception) {
+                            result.error("SAVE_FAILED", "Could not save report", null)
+                        }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -219,6 +215,46 @@ class MainActivity : FlutterActivity() {
         audioRouteManager = null
         lastService = null
         super.onDestroy()
+    }
+
+    /// 把诊断报告写到系统「下载」目录，正式版也能用 ADB 或文件管理器取回。
+    ///
+    /// Android 10 起不再依赖外部存储写权限：先以 pending 状态插入 Downloads，
+    /// 写完再放开，失败时回滚已插入的条目。旧系统退回应用专属目录。
+    @Suppress("DEPRECATION")
+    private fun saveLogReport(name: String, text: String): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val relative = "${Environment.DIRECTORY_DOWNLOADS}/NGS-KG Watch/"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = contentResolver.insert(collection, values)
+                ?: error("Downloads unavailable")
+            try {
+                val output = contentResolver.openOutputStream(uri)
+                    ?: error("Report stream unavailable")
+                output.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
+                val actualName = contentResolver.query(
+                    uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null
+                )?.use { if (it.moveToFirst()) it.getString(0) else null } ?: name
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                check(contentResolver.update(uri, values, null, null) == 1)
+                val downloads = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS
+                )
+                return File(downloads, "NGS-KG Watch/$actualName").path
+            } catch (error: Exception) {
+                contentResolver.delete(uri, null, null)
+                throw error
+            }
+        }
+        val folder = getExternalFilesDir("log_exports") ?: error("External storage unavailable")
+        return File(folder, name).apply { writeText(text) }.path
     }
 
     /// 尽力读取本进程的 logcat 日志。
@@ -258,31 +294,4 @@ class MainActivity : FlutterActivity() {
         )
     }
 
-    private fun readMetadata(path: String): Map<String, Any?> {
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(path)
-
-            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-            val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-            val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            val bitrateStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
-            val embeddedPicture = retriever.embeddedPicture
-
-            val duration = durationStr?.toIntOrNull() ?: 0
-            val bitrate = bitrateStr?.toIntOrNull()
-
-            return mapOf(
-                "title" to (title?.takeIf { it.isNotEmpty() }),
-                "artist" to (artist?.takeIf { it.isNotEmpty() }),
-                "album" to (album?.takeIf { it.isNotEmpty() }),
-                "duration" to duration,
-                "bitrate" to bitrate,
-                "albumArt" to (embeddedPicture?.toList())
-            )
-        } finally {
-            retriever.release()
-        }
-    }
 }
