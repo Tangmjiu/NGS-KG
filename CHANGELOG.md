@@ -3,6 +3,8 @@
 ## v1.6.0-preview-watch-hotfix1
 
 - 加入 x86 Native 支持（由 @Listenrbsm 提出）。
+- 下载完成后进度条立即收起，不用切歌才消失。
+- 设备页的头像和其他图标对齐。
 
 ## v1.6.0-preview-watch（2026-11-28）
 
