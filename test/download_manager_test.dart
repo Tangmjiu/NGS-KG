@@ -113,9 +113,12 @@ class _MediaAdapter implements HttpClientAdapter {
 }
 
 void main() {
-  test('只列出可确认的下载音质', () {
-    final options = DownloadVariant.fromPrivilege(_privilegeFixture());
-    expect(options.map((option) => option.quality), ['128']);
+  test('未登录/无权益隐藏会员档，VIP 账号才多列会员档', () {
+    final anonymous = DownloadVariant.fromPrivilege(_privilegeFixture());
+    // 320 需要会员，无权益时不显示；128 与免费试听档保留。
+    expect(anonymous.map((option) => option.quality), ['flac', '128']);
+    final vip = DownloadVariant.fromPrivilege(_privilegeFixture(), isVip: true);
+    expect(vip.map((option) => option.quality), ['flac', '320', '128']);
   });
 
   test('重启后从本地恢复音频、资料、封面和歌词', () async {
@@ -128,9 +131,10 @@ void main() {
       media: Dio()..httpClientAdapter = media,
     );
     addTearDown(manager.dispose);
+    final variants = await manager.variantsFor(_song);
     final saved = await manager.save(
       _song,
-      (await manager.variantsFor(_song)).single,
+      variants.firstWhere((v) => v.quality == '128'),
     );
     expect(media.requests, ['/track.mp3', '/cover.png']);
     final restored = DownloadManagerService(
@@ -164,7 +168,8 @@ void main() {
       media: Dio()..httpClientAdapter = _MediaAdapter(corrupt: true),
     );
     addTearDown(manager.dispose);
-    final variant = (await manager.variantsFor(_song)).single;
+    final variants = await manager.variantsFor(_song);
+    final variant = variants.firstWhere((v) => v.quality == '128');
     await expectLater(manager.save(_song, variant), throwsFormatException);
     await manager.load(refresh: true);
     expect(manager.tracks, isEmpty);

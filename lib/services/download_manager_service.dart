@@ -13,7 +13,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:ym_lyric/utils/krc_lyric_util.dart';
 
 import '../constants/quality.dart';
+import '../models/concept_vip.dart';
 import '../models/song.dart';
+import '../providers/auth_provider.dart';
 import '../utils/logger.dart';
 import 'music_service.dart';
 
@@ -23,7 +25,14 @@ class DownloadVariant {
   final String hash;
   final int bytes;
 
-  static List<DownloadVariant> fromPrivilege(Map<String, dynamic> response) {
+  /// [isVip] 是当前账号是否持有有效概念版权益。
+  ///
+  /// 免费档和概念版免费听档人人可下；标记需要 VIP 的档位只有在本账号确实
+  /// 有权益时才列出，没 VIP 时保持原来的「无可用音质」，不误报也不放开。
+  static List<DownloadVariant> fromPrivilege(
+    Map<String, dynamic> response, {
+    bool isVip = false,
+  }) {
     final tracks = response['quality_vip'];
     if (tracks is! List || tracks.length != 1 || tracks.single is! Map) {
       return const [];
@@ -37,14 +46,14 @@ class DownloadVariant {
       final bytes = int.tryParse('${row['size']}') ?? 0;
       if (!Quality.levels.contains(quality) ||
           row['exists'] != true ||
-          row['obtainable'] != true ||
-          row['free_listen'] != false ||
-          row['need_vip'] != false ||
-          row['privilege'] != 0 ||
           !RegExp(r'^[a-f0-9]{32}$').hasMatch(hash) ||
           bytes <= 0) {
         continue;
       }
+      final freeListen = row['free_listen'] == true;
+      final needVip = row['need_vip'] == true ||
+          (int.tryParse('${row['privilege']}') ?? 0) != 0;
+      if (needVip && !freeListen && !isVip) continue;
       result.putIfAbsent(quality, () => DownloadVariant(quality, hash, bytes));
     }
     return [
@@ -102,6 +111,7 @@ class DownloadedTrack {
 class DownloadManagerService extends ChangeNotifier {
   DownloadManagerService(
     this._music, {
+    this._auth,
     Future<Directory> Function()? documents,
     Dio? media,
   }) : _documents = documents ?? getApplicationDocumentsDirectory,
@@ -117,6 +127,7 @@ class DownloadManagerService extends ChangeNotifier {
   static const _formats = {'mp3', 'flac', 'ogg', 'm4a', 'wav', 'aac', 'opus'};
   static final _keyPattern = RegExp(r'^[a-f0-9]{64}$');
   final MusicService _music;
+  final AuthProvider? _auth;
   final Future<Directory> Function() _documents;
   final Dio _media;
   List<DownloadedTrack> _tracks = const [];
@@ -192,10 +203,28 @@ class DownloadManagerService extends ChangeNotifier {
     }
   }
 
+  /// 当前账号是否持有有效概念版权益（含超级 VIP）。退出登录或权益查询失败
+  /// 时按无权益处理，只开放免费档，避免把会员档误显示给未登录用户。
+  bool get _isVip {
+    final auth = _auth;
+    if (auth == null || !auth.isLoggedIn) return false;
+    final snapshot = auth.conceptVipSnapshot;
+    if (snapshot == null) return false;
+    if (snapshot.hasSuperVip) return true;
+    return snapshot.entitlements.any(
+      (item) =>
+          item.status == ConceptVipStatus.active &&
+          item.displayName != null,
+    );
+  }
+
   Future<List<DownloadVariant>> variantsFor(Song song) async {
     final hash = song.hash;
     if (song.isLocal || hash == null || hash.trim().isEmpty) return const [];
-    return DownloadVariant.fromPrivilege(await _music.getPrivilegeLite(hash));
+    return DownloadVariant.fromPrivilege(
+      await _music.getPrivilegeLite(hash),
+      isVip: _isVip,
+    );
   }
 
   DownloadedTrack? existing(Song song, String quality) {

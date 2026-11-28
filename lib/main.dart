@@ -102,7 +102,8 @@ Future<void> main() async {
       providers: [
         Provider<MusicService>.value(value: musicService),
         ChangeNotifierProvider(
-          create: (_) => DownloadManagerService(musicService)..load(),
+          create: (_) =>
+              DownloadManagerService(musicService, auth: authProvider)..load(),
         ),
         Provider<AuthService>.value(value: authService),
         ChangeNotifierProvider.value(value: audioSettings),

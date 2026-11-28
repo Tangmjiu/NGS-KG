@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../constants/quality.dart';
 import '../../models/song.dart';
 import '../../providers/audio_settings_provider.dart';
+import '../../providers/auth_provider.dart';
 import '../../services/download_manager_service.dart';
 import '../widgets/round_list_tile.dart';
 import 'login_screen.dart';
@@ -33,7 +34,13 @@ class _WatchDownloadManagementScreenState
 
   Future<List<DownloadVariant>> _load() async {
     final manager = context.read<DownloadManagerService>();
+    final auth = context.read<AuthProvider?>();
     await manager.load();
+    // 刚登录时权益可能还在拉取，等它落定再按账号状态列音质，
+    // 否则 VIP 账号会暂时只看到免费档。
+    if (auth != null && auth.isLoggedIn && auth.conceptVipSnapshot == null) {
+      await auth.refreshMembership();
+    }
     return manager.variantsFor(widget.song);
   }
 
