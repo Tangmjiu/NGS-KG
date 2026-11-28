@@ -2,7 +2,7 @@
 
 ## v1.6.0-preview-watch-hotfix1
 
-- 加入 x86 Native 支持（由 GitHub 用户 [Listenrbsm](https://github.com/Listenrbsm) 提出）。
+- 加入 x86 Native 支持（由 @Listenrbsm 提出）。
 
 ## v1.6.0-preview-watch（2026-11-28）
 
