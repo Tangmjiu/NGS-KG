@@ -93,11 +93,11 @@ https://github.com/MakcRe/KuGouMusicApi
 
 ## 构建
 
-本地构建会同时生成 arm64-v8a 和 armeabi-v7a 架构的 APK：
+本地构建的 APK 同时支持 `arm64-v8a`、`armeabi-v7a` 和 `x86_64`：
 
 ```bash
-flutter build apk --debug --target-platform android-arm64,android-arm
-flutter build apk --release --target-platform android-arm64,android-arm
+flutter build apk --debug --target-platform android-arm64,android-arm,android-x64
+flutter build apk --release --target-platform android-arm64,android-arm,android-x64
 ```
 
 Watch CI 先执行静态分析和单元测试，再构建 Debug 与 Release APK：
