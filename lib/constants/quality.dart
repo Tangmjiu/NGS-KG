@@ -139,6 +139,29 @@ class PrivilegeInfo {
         if (rg is Map) _addIfValid(rg, seenQualities, seenEffects, options, effectOptions);
       }
     }
+    final tracks = json['quality_vip'];
+    if (tracks is List && tracks.length == 1 && tracks.single is Map) {
+      final rows = (tracks.single as Map)['qualities'];
+      if (rows is List) {
+        for (final row in rows.whereType<Map>()) {
+          final key = row['quality'];
+          final hash = row['hash'];
+          if (row['exists'] != true ||
+              hash is! String ||
+              hash.isEmpty ||
+              !Quality.levels.contains(key)) {
+            continue;
+          }
+          options.removeWhere((option) => option.value == key);
+          options.add(QualityOption(
+            value: key as String,
+            hash: hash,
+            label: Quality.label(key),
+            level: int.tryParse('${row['level']}') ?? 0,
+          ));
+        }
+      }
+    }
 
     // 编码音质按 Quality.levels 从高到低排序
     options.sort((a, b) => Quality.levels

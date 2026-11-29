@@ -1,7 +1,7 @@
 name: ngskg_plus
 description: NGS-KG+ - Cross-platform music player based on KuGouMusic API
 publish_to: 'none'
-version: 1.6.0-preview-watch-hotfix1+31
+version: 1.6.0-preview-watch-hotfix2+32
 
 environment:
   sdk: ^3.12.0

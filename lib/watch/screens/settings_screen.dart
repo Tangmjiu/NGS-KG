@@ -76,7 +76,7 @@ class _WatchSettingsScreenState extends State<WatchSettingsScreen> {
         if (auth.isLoggedIn && user != null) ...[
           RoundListTile(
             title: user.nickname?.isNotEmpty == true ? user.nickname! : '酷狗账号',
-            subtitle: user.isVipActive ? 'VIP 会员' : '已登录',
+            subtitle: auth.membershipBadge ?? '已登录',
             leading: avatar == null || avatar.isEmpty
                 ? const Icon(Icons.account_circle_outlined)
                 : ClipOval(

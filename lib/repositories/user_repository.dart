@@ -42,7 +42,18 @@ class UserRepository extends BaseRepository {
       },
       silent: true,
     );
-    return ConceptVipSnapshot.fromResponse(res);
+    final snapshot = ConceptVipSnapshot.fromResponse(res);
+    if (!snapshot.needsExpirationDetails) return snapshot;
+    try {
+      final detail = await get('/user/vip/detail', silent: true);
+      final data = detail['data'];
+      return snapshot.withExpirationDetails({
+        ...detail,
+        if (data is Map<String, dynamic>) ...data,
+      });
+    } catch (_) {
+      return snapshot;
+    }
   }
 
   Future<List<Map<String, dynamic>>> getUserHistory({

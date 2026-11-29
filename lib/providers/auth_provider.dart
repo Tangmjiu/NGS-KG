@@ -63,9 +63,10 @@ class AuthProvider extends ChangeNotifier {
             '未知会员权益(${entitlement.productType ?? '类型缺失'})',
     ];
     if (labels.isNotEmpty) return labels.toSet().join(' · ');
-    if (snapshot.entitlements.any(
-      (entitlement) => entitlement.status == ConceptVipStatus.expired,
-    )) {
+    if (snapshot.superVip?.status == ConceptVipStatus.expired ||
+        snapshot.entitlements.any(
+          (entitlement) => entitlement.status == ConceptVipStatus.expired,
+        )) {
       return '会员已过期';
     }
     if (snapshot.entitlements.any(

@@ -7,7 +7,8 @@ import 'dart:io';
 import 'dart:ui' show Color;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show HSLColor;
-import 'package:flutter/widgets.dart' show WidgetsBinding;
+import 'package:flutter/widgets.dart' show AppLifecycleListener, WidgetsBinding;
+import 'package:just_audio/just_audio.dart' show AudioPlayer;
 import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:flutter_lyric/core/lyric_model.dart';
 import 'package:ym_lyric/model/krc_language_model.dart';
@@ -57,6 +58,7 @@ class PlayerProvider extends ChangeNotifier
   Duration _duration = Duration.zero;
   String? _error;
   int _qualityLevel = 0;
+  String? _resumeVariantHash;
   String _effectKey = 'none';
 
   // ─── Dynamic palette & lyric state ───
@@ -109,8 +111,11 @@ class PlayerProvider extends ChangeNotifier
   static const _keySavedQueueJson = 'playback_saved_queue_json';
   static const _keySavedQueueIndex = 'playback_saved_queue_index';
   static const _keyPlaybackSnapshot = 'playback_snapshot_v2';
+  static const _positionSaveInterval = Duration(seconds: 5);
   int _saveRevision = 0;
   Future<void> _saveChain = Future.value();
+  final Stopwatch _positionSaveClock = Stopwatch()..start();
+  late final AppLifecycleListener _lifecycle;
 
   late final VoidCallback _onPositionChanged;
   late final VoidCallback _onDurationChanged;
@@ -252,11 +257,22 @@ class PlayerProvider extends ChangeNotifier
     _queue.playlistEndProvider = v;
   }
 
-  PlayerProvider(this._musicService, {this._audioSettings, this._likedSongs}) {
-    _engine = AudioEngine(_musicService);
+  PlayerProvider(
+    this._musicService, {
+    this._audioSettings,
+    this._likedSongs,
+    @visibleForTesting AudioPlayer? audioPlayer,
+  }) {
+    _engine = AudioEngine(_musicService, player: audioPlayer);
     _queue = PlaylistQueue();
+    _lifecycle = AppLifecycleListener(
+      onHide: () {
+        if (currentSong != null) unawaited(_savePlaybackState());
+      },
+    );
 
     _onPositionChanged = () {
+      if (!_engine.hasLoadedSource || _engine.isLoading.value) return;
       _position = _engine.position.value;
       _lyricController.setProgress(_position);
       notifyListeners();
@@ -279,7 +295,9 @@ class PlayerProvider extends ChangeNotifier
       } else if (now - _lastNotifUpdateMs > 10000) {
         _lastNotifUpdateMs = now;
         _updateNotification();
-        _savePlaybackState(); // 同步持久化位置
+      }
+      if (_positionSaveClock.elapsed >= _positionSaveInterval) {
+        unawaited(_savePlaybackState());
       }
     };
     _engine.position.addListener(_onPositionChanged);
@@ -304,6 +322,10 @@ class PlayerProvider extends ChangeNotifier
 
     _onPlayingChanged = () {
       _isPlaying = _engine.isPlaying.value;
+      if (!_isPlaying && _engine.hasLoadedSource && !isLoading) {
+        _position = _engine.currentPosition;
+        unawaited(_savePlaybackState());
+      }
       notifyListeners();
       _updateNotification();
     };
@@ -318,6 +340,7 @@ class PlayerProvider extends ChangeNotifier
 
     // 启动后恢复上次的播放状态和队列列表
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed) return;
       restorePlaybackState();
       restoreQueueNames();
     });
@@ -424,6 +447,7 @@ class PlayerProvider extends ChangeNotifier
   /// 将当前播放状态持久化到 SharedPreferences（杀进程后恢复用）。
   /// 保存完整队列（上限 200 首）、当前歌曲、进度、模式。
   Future<void> _savePlaybackState() {
+    _positionSaveClock.reset();
     final revision = ++_saveRevision;
     _saveChain = _saveChain.then((_) async {
       try {
@@ -445,7 +469,10 @@ class PlayerProvider extends ChangeNotifier
             'index': index - start,
             'positionMs': _position.inMilliseconds,
             'mode': _queue.playMode.name,
-            'quality': _qualityLevel,
+            'quality': Quality.levels.contains(resolvedQuality)
+                ? Quality.levels.indexOf(resolvedQuality!)
+                : _qualityLevel,
+            'variantHash': _engine.resolvedVariantHash ?? _resumeVariantHash,
             'speed': _engine.speed,
           }),
         );
@@ -494,6 +521,7 @@ class PlayerProvider extends ChangeNotifier
           mode: state['mode'] as String?,
           quality: state['quality'] as int? ?? 0,
           speed: (state['speed'] as num?)?.toDouble(),
+          variantHash: state['variantHash'] as String?,
         );
         return;
       }
@@ -549,13 +577,15 @@ class PlayerProvider extends ChangeNotifier
     required String? mode,
     required int quality,
     required double? speed,
+    String? variantHash,
   }) {
     if (songs.isEmpty) return;
     _restoring = true;
     _queue.setPlaylist(songs, startIndex: index.clamp(0, songs.length - 1));
     _qualityLevel = quality.clamp(0, Quality.levels.length - 1);
     _engine.qualityLevel = _qualityLevel;
-    _position = Duration(milliseconds: positionMs);
+    _resumeVariantHash = variantHash;
+    _position = Duration(milliseconds: positionMs < 0 ? 0 : positionMs);
     final playMode = PlayMode.values
         .where((value) => value.name == mode)
         .firstOrNull;
@@ -630,19 +660,37 @@ class PlayerProvider extends ChangeNotifier
         'play request=$version network=${network.name} quality=$quality',
       );
     }
-    _engine.crossfadeMs = settings.crossfadeEnabled ? settings.crossfadeMs : 0;
     return true;
   }
 
   Future<void> playIndex(int index) async {
     if (index < 0 || index >= _queue.playlist.length) return;
+    if (index == _queue.currentIndex && _canResumeCurrentSong) {
+      await togglePlayPause();
+      return;
+    }
     _queue.playIndex(index);
     final song = _queue.currentSong;
     if (song != null) await _startSong(song);
   }
 
+  bool get _canResumeCurrentSong =>
+      !_isPlaying &&
+      !isLoading &&
+      !_engine.isCompleting.value &&
+      _position > Duration.zero;
+
   Future<void> _startSong(Song song, {Duration? initialPosition}) async {
     final intent = ++_playIntentVersion;
+    final variantHash = initialPosition == null
+        ? null
+        : _engine.resolvedVariantHash ?? _resumeVariantHash;
+    final resolved = _engine.resolvedQuality;
+    if (initialPosition != null && Quality.levels.contains(resolved)) {
+      _qualityLevel = Quality.levels.indexOf(resolved!);
+      _engine.qualityLevel = _qualityLevel;
+    }
+    _resumeVariantHash = variantHash;
     _engine.resetForNewSong();
     final version = _engine.currentVersion;
     _position = initialPosition ?? Duration.zero;
@@ -653,9 +701,16 @@ class PlayerProvider extends ChangeNotifier
     _cachedPaletteColors = null;
     _backgroundColor = null;
     final lyricVersion = _prepareLyrics(song);
+    _lyricController.setProgress(_position);
+    unawaited(_savePlaybackState());
     notifyListeners();
 
-    if (!await _applyQualityFromSettings(song, version) ||
+    final settings = _audioSettings;
+    _engine.crossfadeMs = settings != null && settings.crossfadeEnabled
+        ? settings.crossfadeMs
+        : 0;
+    if ((initialPosition == null &&
+            !await _applyQualityFromSettings(song, version)) ||
         !_isCurrentIntent(song, intent) ||
         version != _engine.currentVersion) {
       return;
@@ -665,9 +720,16 @@ class PlayerProvider extends ChangeNotifier
       version: version,
       effectKey: _effectKey,
       initialPosition: initialPosition,
+      initialVariantHash: variantHash,
     );
     if (!_isCurrentIntent(song, intent) || version != _engine.currentVersion) {
       return;
+    }
+    if (started) {
+      _resumeVariantHash = null;
+      _position = _engine.currentPosition;
+      _lyricController.setProgress(_position);
+      unawaited(_savePlaybackState());
     }
     notifyListeners();
     _updateNotification();
@@ -900,6 +962,12 @@ class PlayerProvider extends ChangeNotifier
   }
 
   Future<void> playSong(Song song, {List<Song>? playlist}) async {
+    final previous = currentSong;
+    final resume =
+        previous != null &&
+        _queue.type != QueueType.fm &&
+        _canResumeCurrentSong &&
+        _isSameSong(previous, song);
     // 退出 FM 模式（恢复普通队列，下方 setPlaylist 会覆盖为新的播放列表）
     if (_queue.type == QueueType.fm) {
       exitFmMode();
@@ -907,20 +975,9 @@ class PlayerProvider extends ChangeNotifier
     _queue.playlistEndProvider = null;
     _engine.clearError();
     if (playlist != null) {
-      final idx = playlist.indexWhere((candidate) {
-        if (candidate.isLocal || song.isLocal) {
-          return candidate.isLocal &&
-              song.isLocal &&
-              candidate.filePath == song.filePath;
-        }
-        if (song.mixSongId != null && song.mixSongId! > 0) {
-          return candidate.mixSongId == song.mixSongId;
-        }
-        if (song.hash?.isNotEmpty == true) {
-          return candidate.hash?.toLowerCase() == song.hash!.toLowerCase();
-        }
-        return candidate.id == song.id;
-      });
+      final idx = playlist.indexWhere(
+        (candidate) => _isSameSong(candidate, song),
+      );
       _queue.setPlaylist(playlist, startIndex: idx < 0 ? 0 : idx);
       if (idx < 0 && playlist.isNotEmpty) {
         _queue.setPlaylist([song]);
@@ -931,8 +988,29 @@ class PlayerProvider extends ChangeNotifier
     } else {
       _queue.setPlaylist([song]);
     }
-    // Delegate to playIndex for unified playback logic
-    await playIndex(_queue.currentIndex);
+    final selected = currentSong;
+    if (selected == null) return;
+    if (resume) {
+      await togglePlayPause();
+    } else {
+      await _startSong(selected);
+    }
+  }
+
+  static bool _isSameSong(Song candidate, Song song) {
+    if (candidate.isLocal || song.isLocal) {
+      return candidate.isLocal &&
+          song.isLocal &&
+          candidate.filePath == song.filePath;
+    }
+    if ((song.mixSongId ?? 0) > 0 && (candidate.mixSongId ?? 0) > 0) {
+      return candidate.mixSongId == song.mixSongId;
+    }
+    final hash = song.hash;
+    if (hash?.isNotEmpty == true) {
+      return candidate.hash?.toLowerCase() == hash!.toLowerCase();
+    }
+    return candidate.id == song.id;
   }
 
   /// 启动私人 FM 播放列表（独立队列）
@@ -1009,19 +1087,21 @@ class PlayerProvider extends ChangeNotifier
     if (song == null) return;
     final intent = _playIntentVersion;
     if (isLoading) {
+      if (_engine.isSwitchingQuality) return;
       _playIntentVersion++;
       _engine.resetForNewSong(loading: false);
     } else if (_isPlaying && !_engine.isCompleting.value) {
       await _engine.pause();
       if (!_isCurrentIntent(song, intent)) return;
+      _position = _engine.currentPosition;
+      unawaited(_savePlaybackState());
     } else if (!_engine.hasLoadedSource || _engine.isCompleting.value) {
       final initial = _engine.isCompleting.value ? Duration.zero : _position;
       await _startSong(song, initialPosition: initial);
       return;
     } else {
       _engine.clearError();
-      await _engine.resume(song, effectKey: _effectKey);
-      if (!_isCurrentIntent(song, intent)) return;
+      _engine.resume();
     }
     notifyListeners();
     _updateNotification();
@@ -1055,7 +1135,14 @@ class PlayerProvider extends ChangeNotifier
   }
 
   Future<void> seek(Duration pos) async {
-    await _engine.seek(pos);
+    if (currentSong == null || isLoading) return;
+    final intent = _playIntentVersion;
+    if (_engine.hasLoadedSource) await _engine.seek(pos);
+    if (_disposed || intent != _playIntentVersion || isLoading) return;
+    _position = pos;
+    _lyricController.setProgress(pos);
+    notifyListeners();
+    unawaited(_savePlaybackState());
   }
 
   void setPlaylist(List<Song> songs, {int startIndex = 0}) {
@@ -1063,8 +1150,9 @@ class PlayerProvider extends ChangeNotifier
     _playIntentVersion++;
     _lyricRequestVersion++;
     _engine.resetForNewSong(loading: false);
+    _resumeVariantHash = null;
+    _position = Duration.zero;
     if (songs.isEmpty) {
-      _position = Duration.zero;
       _duration = Duration.zero;
       _climaxMs = null;
       _palette = null;
@@ -1090,6 +1178,7 @@ class PlayerProvider extends ChangeNotifier
     if (_queue.playlist.isEmpty) {
       clearPlaylist();
     } else {
+      _position = Duration.zero;
       playIndex(_queue.currentIndex);
     }
   }
@@ -1173,7 +1262,9 @@ class PlayerProvider extends ChangeNotifier
   }
 
   bool isCurrentQuality(String key) {
-    final currentKey = Quality.levels[_qualityLevel % Quality.levels.length];
+    final currentKey =
+        resolvedQuality ??
+        Quality.levels[_qualityLevel % Quality.levels.length];
     return currentKey == key;
   }
 
@@ -1216,25 +1307,29 @@ class PlayerProvider extends ChangeNotifier
   /// 无缝切换音质（保持播放进度与播放/暂停状态）
   Future<bool> setQuality(String qualityKey) async {
     final song = _queue.currentSong;
-    if (song == null || _isOfflineSong(song)) return false;
+    if (song == null || song.isLocal || isLoading) return false;
 
     final idx = Quality.levels.indexOf(qualityKey);
     if (idx < 0) return false;
+    if (isCurrentQuality(qualityKey)) return true;
 
-    // 更新 qualityLevel（用于下一首歌曲）
+    final intent = _playIntentVersion;
+    if (_engine.hasLoadedSource &&
+        !await _engine.switchQuality(song, qualityKey)) {
+      return false;
+    }
+    if (!_isCurrentIntent(song, intent)) return false;
     _qualityLevel = idx;
     _engine.qualityLevel = idx;
-
-    // 用 engine 的无缝切换
-    final success = await _engine.switchQuality(
-      song,
-      qualityKey,
-      currentPosition: _position,
-      effectKey: _effectKey,
-    );
-
-    if (!_disposed && identical(song, currentSong)) notifyListeners();
-    return success;
+    _resumeVariantHash = null;
+    _effectKey = 'none';
+    if (_engine.hasLoadedSource) {
+      _position = _engine.currentPosition;
+      _lyricController.setProgress(_position);
+    }
+    notifyListeners();
+    unawaited(_savePlaybackState());
+    return true;
   }
 
   /// 设置音效（保持播放进度）
@@ -1253,6 +1348,7 @@ class PlayerProvider extends ChangeNotifier
           Quality.levels[_qualityLevel % Quality.levels.length],
           currentPosition: _position,
           effectKey: _effectKey,
+          exactQuality: false,
         );
       }
     }
@@ -1323,11 +1419,14 @@ class PlayerProvider extends ChangeNotifier
 
   void setSpeed(double speed) {
     _engine.setSpeed(speed);
+    notifyListeners();
+    unawaited(_savePlaybackState());
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _lifecycle.dispose();
     _engine.position.removeListener(_onPositionChanged);
     _engine.duration.removeListener(_onDurationChanged);
     _engine.isLoading.removeListener(_onLoadingChanged);

@@ -197,6 +197,52 @@ void main() {
   });
 
   group('概念版会员权益', () {
+    test('合并同产品的到期信息，并区分已过期的超级 VIP', () {
+      final active = ConceptVipSnapshot.fromResponse({
+        'status': 1,
+        'data': {
+          'product_type': 'svip',
+          'is_vip': '1',
+          'vip_expire_time': '2099-12-31 20:15:00',
+          'busi_vip': [
+            {'product_type': 'svip', 'is_vip': 1, 'vip_end_time': ''},
+            {'product_type': 'tvip', 'is_vip': 0},
+          ],
+        },
+      });
+      expect(active.entitlements.first.expirationText, '到期 2099-12-31 20:15');
+      expect(active.entitlements.last.expirationText, isNull);
+
+      final missingDate = ConceptVipSnapshot.fromResponse({
+        'data': {
+          'busi_vip': [
+            {'product_type': 'svip', 'is_vip': 1},
+            {'product_type': 'tvip', 'is_vip': 1},
+          ],
+        },
+      });
+      expect(missingDate.needsExpirationDetails, isTrue);
+      final withDetail = missingDate.withExpirationDetails({
+        'product_type': 'svip',
+        'vip_end_time': '2099-03-01 12:30:00',
+      });
+      expect(
+        withDetail.entitlements.first.expirationText,
+        '到期 2099-03-01 12:30',
+      );
+      expect(withDetail.entitlements.last.expirationText, isNull);
+
+      final expired = ConceptVipSnapshot.fromResponse({
+        'status': 1,
+        'vip_type': 6,
+        'is_vip': 1,
+        'data': {'busi_vip': [], 'vip_end_time': '2020-01-01 08:30:00'},
+      });
+      expect(expired.hasSuperVip, isFalse);
+      expect(expired.superVip?.status, ConceptVipStatus.expired);
+      expect(expired.superVip?.expirationText, '已过期 · 2020-01-01 08:30');
+    });
+
     test('每个产品独立判断，未知产品保留代号', () {
       final snapshot = ConceptVipSnapshot.fromResponse({
         'status': 1,

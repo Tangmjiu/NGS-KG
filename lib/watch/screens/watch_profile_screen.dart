@@ -100,7 +100,7 @@ class _AccountDetailsState extends State<_AccountDetails> {
     final accountId = profile?.userId ?? account.userId;
     final membership = auth.conceptVipSnapshot;
     final entitlements = membership?.entitlements;
-    final isSuperVip = membership?.hasSuperVip == true;
+    final superVip = membership?.superVip;
     return WatchFlowPage(
       title: '个人信息',
       children: [
@@ -138,12 +138,9 @@ class _AccountDetailsState extends State<_AccountDetails> {
         ],
         const SizedBox(height: 8),
         Text('会员权益', style: Theme.of(context).textTheme.titleMedium),
-        if (isSuperVip)
-          const RoundListTile(
-            title: '超级 VIP',
-            subtitle: '已开通',
-            leading: Icon(Icons.workspace_premium_outlined),
-          ),
+        if (superVip != null &&
+            (superVip.isVip == true || superVip.endTime != null))
+          _entitlementTile(superVip, title: '超级 VIP'),
         if (_loading && entitlements == null)
           const Center(child: CircularProgressIndicator())
         else if (auth.membershipFailed)
@@ -185,28 +182,28 @@ class _AccountDetailsState extends State<_AccountDetails> {
     );
   }
 
-  Widget _entitlementTile(ConceptVip entitlement) {
+  Widget _entitlementTile(ConceptVip entitlement, {String? title}) {
     final type = entitlement.productType;
     final label =
+        title ??
         entitlement.displayName ??
         '未识别会员 (${type?.isNotEmpty == true ? type : '类型缺失'})';
-    final end = entitlement.endTime;
-    final endDate = end == null
-        ? null
-        : '${end.year}-${end.month.toString().padLeft(2, '0')}-${end.day.toString().padLeft(2, '0')}';
+    final expiration = entitlement.expirationText;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         RoundListTile(
           title: label,
-          subtitle: entitlement.statusText,
+          subtitle: entitlement.status == ConceptVipStatus.expired
+              ? null
+              : entitlement.statusText,
           leading: const Icon(Icons.workspace_premium_outlined),
         ),
-        if (endDate != null)
+        if (expiration != null || entitlement.status == ConceptVipStatus.active)
           Padding(
             padding: const EdgeInsets.only(top: 2, bottom: 6),
             child: Text(
-              '到期 $endDate',
+              expiration ?? '到期时间未提供',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.labelSmall,
             ),

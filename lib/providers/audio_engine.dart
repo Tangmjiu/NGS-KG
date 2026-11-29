@@ -6,6 +6,7 @@ import 'package:just_audio/just_audio.dart';
 
 import '../constants/quality.dart';
 import '../models/song.dart';
+import '../services/api_client.dart';
 import '../services/api_exception.dart';
 import '../services/audio_cache_service.dart';
 import '../services/music_service.dart';
@@ -16,11 +17,11 @@ class AudioEngine {
   final AudioPlayer _player;
 
   int _playRequestVersion = 0;
-  DateTime? _lastUrlFetchTime;
   Future<void> _stopping = Future.value();
   bool _sourceLoaded = false;
   bool _hasActivePlayback = false;
-  static const _urlStaleDuration = Duration(minutes: 10);
+  bool _switchingQuality = false;
+  String? _resolvedVariantHash;
   int qualityLevel = 0;
   int crossfadeMs = 0;
   double _speed = 1.0;
@@ -29,7 +30,7 @@ class AudioEngine {
   final ValueNotifier<String?> resolvedQualityNotifier = ValueNotifier(null);
   List<QualityOption> _currentQualityOptions = [];
   List<QualityOption> _currentEffectOptions = [];
-  final Map<String, PrivilegeInfo> _privilegeCache = {};
+  final Map<(String?, String), PrivilegeInfo> _privilegeCache = {};
 
   late final StreamSubscription<Duration> _positionSub;
   late final StreamSubscription<Duration?> _durationSub;
@@ -92,7 +93,10 @@ class AudioEngine {
 
   int get currentVersion => _playRequestVersion;
   bool get hasLoadedSource => _sourceLoaded;
+  bool get isSwitchingQuality => _switchingQuality;
+  Duration get currentPosition => _player.position;
   String? get resolvedQuality => resolvedQualityNotifier.value;
+  String? get resolvedVariantHash => _resolvedVariantHash;
   List<QualityOption> get currentQualityOptions =>
       List.unmodifiable(_currentQualityOptions);
   List<QualityOption> get currentEffectOptions =>
@@ -104,13 +108,14 @@ class AudioEngine {
       return null;
     }
     try {
-      var info = _privilegeCache[hash];
+      final key = (ApiClient.userId, hash);
+      var info = _privilegeCache[key];
       if (info == null) {
         final response = await _musicService.getPrivilegeLite(hash);
         if (version != _playRequestVersion) return null;
         info = PrivilegeInfo.fromJson(response);
         if (info.options.isNotEmpty || info.effectOptions.isNotEmpty) {
-          _privilegeCache[hash] = info;
+          _privilegeCache[key] = info;
         }
       }
       _currentQualityOptions = info.options;
@@ -131,6 +136,7 @@ class AudioEngine {
     int? version,
     String effectKey = 'none',
     Duration? initialPosition,
+    String? initialVariantHash,
   }) async {
     final request = version ?? _playRequestVersion;
     if (request != _playRequestVersion) return false;
@@ -151,7 +157,6 @@ class AudioEngine {
         }
         if (request != _playRequestVersion) return false;
         _sourceLoaded = true;
-        _lastUrlFetchTime = null;
         resolvedQualityNotifier.value = song.qualities?.keys.firstOrNull;
       } else {
         final loaded = await _loadOnline(
@@ -160,6 +165,7 @@ class AudioEngine {
           effectKey,
           request,
           initialPosition: initialPosition,
+          initialVariantHash: initialVariantHash,
         );
         if (!loaded || request != _playRequestVersion) return false;
       }
@@ -193,8 +199,11 @@ class AudioEngine {
     String effectKey,
     int version, {
     Duration? initialPosition,
+    String? initialVariantHash,
+    bool exactQuality = false,
   }) async {
     final tried = <(String, String?)>{};
+    final account = ApiClient.userId;
     bool copyrightBlocked = false;
 
     Future<bool> attempt(
@@ -213,7 +222,7 @@ class AudioEngine {
           if (cached != null) {
             await _player.setFilePath(cached, initialPosition: initialPosition);
             if (version != _playRequestVersion) return false;
-            _markLoaded(key, remote: false);
+            _markLoaded(key, hash);
             Log.i(
               'audio_engine',
               'legacy cache hit request=$version quality=$key',
@@ -226,20 +235,47 @@ class AudioEngine {
         }
       }
       try {
-        final songUrl = await _musicService.getSongUrl(
-          song.id,
-          hash: hash,
+        Future<Uri> resolveUrl() async {
+          if (ApiClient.userId != account) {
+            throw StateError('账号已切换');
+          }
+          final songUrl = await _musicService.getSongUrl(
+            song.id,
+            hash: hash,
+            quality: key,
+          );
+          if (songUrl.isVideo || songUrl.url.isEmpty) {
+            throw StateError('no audio for $key');
+          }
+          return Uri.parse(songUrl.url);
+        }
+
+        final cache = await AudioCacheService.instance.openStream(
+          userId: account,
+          songKey: song.hash?.toLowerCase() ?? 'id:${song.id}',
           quality: key,
+          variantHash: hash,
+          resolveUrl: resolveUrl,
         );
         if (version != _playRequestVersion) return false;
-        if (songUrl.isVideo || songUrl.url.isEmpty) {
-          Log.d('audio_engine', 'no audio request=$version quality=$key');
-          return false;
+        if (cache != null) {
+          // 先确认缓存或远端链接可用，再替换当前音源。
+          final source = await cache.prepare();
+          if (version != _playRequestVersion) return false;
+          await _player.setAudioSource(
+            source,
+            initialPosition: initialPosition,
+          );
+        } else {
+          final uri = await resolveUrl();
+          if (version != _playRequestVersion) return false;
+          await _player.setUrl(
+            uri.toString(),
+            initialPosition: initialPosition,
+          );
         }
-        // 仅由播放器获取流，不启动相同 CDN 地址的完整下载。
-        await _player.setUrl(songUrl.url, initialPosition: initialPosition);
         if (version != _playRequestVersion) return false;
-        _markLoaded(key, remote: true);
+        _markLoaded(key, hash);
         return true;
       } on NeedLoginException {
         rethrow;
@@ -257,7 +293,8 @@ class AudioEngine {
       }
     }
 
-    PrivilegeInfo? info = _privilegeCache[song.hash];
+    PrivilegeInfo? info = _privilegeCache[(account, song.hash ?? '')];
+    if (exactQuality) info ??= await _getPrivilege(song, version);
     if (effectKey != 'none') {
       info ??= await _getPrivilege(song, version);
       final effect = info?.effectOptions
@@ -273,8 +310,22 @@ class AudioEngine {
     final cachedHashes = info?.toQualityHashMap();
     final base = song.hash;
     final baseHash = base != null && base.isNotEmpty ? base : null;
-    final preferredHash =
-        cachedHashes?[quality] ?? knownHashes[quality] ?? baseHash;
+    final variantHash = cachedHashes?[quality] ?? knownHashes[quality];
+    if (exactQuality &&
+        quality != '128' &&
+        cachedHashes?.isNotEmpty == true &&
+        variantHash == null) {
+      throw StateError('unavailable quality: $quality');
+    }
+    final preferredHash = variantHash ?? baseHash;
+    if (initialVariantHash != null &&
+        await attempt(
+          quality,
+          initialVariantHash,
+          exactHash: initialVariantHash != baseHash,
+        )) {
+      return true;
+    }
     if (await attempt(
       quality,
       preferredHash,
@@ -284,7 +335,14 @@ class AudioEngine {
     }
 
     // 冷启动先请求首选音质。首选不可用时再加载特权信息，然后逐档降级。
-    if (effectKey == 'none') info ??= await _getPrivilege(song, version);
+    if (exactQuality) {
+      if (version != _playRequestVersion) return false;
+      if (copyrightBlocked) throw const NoCopyrightException();
+      throw StateError('unavailable quality: $quality');
+    }
+    if (effectKey == 'none') {
+      info ??= await _getPrivilege(song, version);
+    }
     if (version != _playRequestVersion) return false;
     final variants = info?.toQualityHashMap();
     for (final key in Quality.fallbackChain(quality)) {
@@ -297,9 +355,9 @@ class AudioEngine {
     throw StateError('no playable audio candidate');
   }
 
-  void _markLoaded(String quality, {required bool remote}) {
+  void _markLoaded(String quality, String? hash) {
     _sourceLoaded = true;
-    _lastUrlFetchTime = remote ? DateTime.now() : null;
+    _resolvedVariantHash = hash;
     resolvedQualityNotifier.value = quality;
   }
 
@@ -325,55 +383,68 @@ class AudioEngine {
     unawaited(_player.pause().catchError((Object _) {}));
   }
 
-  Future<void> resume(Song song, {String effectKey = 'none'}) async {
-    final lastFetch = _lastUrlFetchTime;
-    if (lastFetch != null &&
-        DateTime.now().difference(lastFetch) > _urlStaleDuration) {
-      final pos = position.value;
-      resetForNewSong();
-      // 刷新当前音源时沿用原播放档位，不重新探测网络或应用新设置。
-      await play(song, effectKey: effectKey, initialPosition: pos);
-    } else {
-      _startPlayback(_playRequestVersion);
-    }
-  }
+  void resume() => _startPlayback(_playRequestVersion);
 
   Future<bool> switchQuality(
     Song song,
     String qualityKey, {
     Duration? currentPosition,
     String effectKey = 'none',
+    bool exactQuality = true,
   }) async {
     if (song.filePath?.isNotEmpty == true || isLoading.value) return false;
+    final oldSource = _player.audioSource;
+    final oldQuality = resolvedQuality;
+    final oldHash = _resolvedVariantHash;
     final version = ++_playRequestVersion;
     final wasPlaying = _player.playing;
+    var switchPosition = currentPosition ?? _player.position;
     _hasActivePlayback = false;
+    _switchingQuality = true;
     isLoading.value = true;
     try {
       await _player.pause();
       if (version != _playRequestVersion) return false;
+      switchPosition = currentPosition ?? _player.position;
       final loaded = await _loadOnline(
         song,
         qualityKey,
         effectKey,
         version,
-        initialPosition: currentPosition ?? position.value,
+        initialPosition: switchPosition,
+        exactQuality: exactQuality,
       );
       if (version != _playRequestVersion || !loaded) return false;
       if (wasPlaying) _startPlayback(version);
       return true;
     } catch (e) {
-      if (version == _playRequestVersion) {
-        Log.w(
-          'audio_engine',
-          'quality switch failed request=$version (${e.runtimeType})',
-        );
-        if (e is NeedLoginException) error.value = '播放需要重新登录';
-        if (wasPlaying) _startPlayback(version);
+      if (version != _playRequestVersion) return false;
+      Log.w(
+        'audio_engine',
+        'quality switch failed request=$version (${e.runtimeType})',
+      );
+      if (e is NeedLoginException) error.value = '播放需要重新登录';
+      if (oldSource != null && oldSource != _player.audioSource) {
+        try {
+          await _player.setAudioSource(
+            oldSource,
+            initialPosition: switchPosition,
+          );
+          if (version != _playRequestVersion) return false;
+          if (oldQuality != null) _markLoaded(oldQuality, oldHash);
+        } catch (_) {
+          if (version != _playRequestVersion) return false;
+          _sourceLoaded = false;
+          error.value = '播放出错，请重试';
+        }
       }
+      if (wasPlaying) _startPlayback(version);
       return false;
     } finally {
-      if (version == _playRequestVersion) isLoading.value = false;
+      if (version == _playRequestVersion) {
+        _switchingQuality = false;
+        isLoading.value = false;
+      }
     }
   }
 
@@ -383,7 +454,8 @@ class AudioEngine {
     _playRequestVersion++;
     _hasActivePlayback = false;
     _sourceLoaded = false;
-    _lastUrlFetchTime = null;
+    _resolvedVariantHash = null;
+    _switchingQuality = false;
     if (_fadeTimer?.isActive == true) {
       _fadeTimer?.cancel();
       setVolume(1.0);
@@ -411,7 +483,10 @@ class AudioEngine {
     }
   }
 
-  Future<void> pause() => _player.pause();
+  Future<void> pause() async {
+    _hasActivePlayback = false;
+    await _player.pause();
+  }
 
   double get volume => _player.volume;
 
@@ -420,8 +495,13 @@ class AudioEngine {
   }
 
   void setSpeed(double speed) {
+    if (!speed.isFinite || speed <= 0 || speed == _speed) return;
     _speed = speed;
-    unawaited(_player.setSpeed(speed).catchError((Object _) {}));
+    unawaited(
+      _player.setSpeed(speed).catchError((Object e) {
+        Log.w('audio_engine', 'set speed failed (${e.runtimeType})');
+      }),
+    );
   }
 
   void _startFadeIn() {

@@ -52,13 +52,31 @@ class _Player extends Fake with ChangeNotifier implements PlayerProvider {
   @override
   PlayMode get playMode => PlayMode.sequential;
   @override
-  double get currentSpeed => 1;
+  double currentSpeed = 1;
   @override
-  String get resolvedQualityLabel => '标准';
+  String get resolvedQualityLabel => resolvedQuality == '320' ? 'HQ' : '标准';
   @override
-  String get resolvedQuality => '128';
+  String resolvedQuality = '128';
   @override
   int get qualityLevel => 0;
+  @override
+  bool get isLoading => false;
+
+  @override
+  void setSpeed(double speed) {
+    currentSpeed = speed;
+    notifyListeners();
+  }
+
+  @override
+  bool isCurrentQuality(String key) => resolvedQuality == key;
+
+  @override
+  Future<bool> setQuality(String qualityKey) async {
+    resolvedQuality = qualityKey;
+    notifyListeners();
+    return true;
+  }
 
   @override
   Future<void> togglePlayPause() async {
@@ -217,6 +235,25 @@ void main() {
     expect(playerRoute.isCurrent, isFalse);
     expect(find.text('播放选项'), findsOneWidget);
     await capture('04-options');
+    final optionsList = find.byType(ListView);
+    final optionsScroll = tester.widget<ListView>(optionsList).controller!;
+    optionsScroll.jumpTo(optionsScroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('播放速度'));
+    await tester.pumpAndSettle();
+    expect(find.text('1.25×'), findsOneWidget);
+    await tester.tap(find.text('音质'));
+    await tester.pumpAndSettle();
+    expect(find.text('播放音质'), findsOneWidget);
+    await Scrollable.ensureVisible(
+      tester.element(find.text('HQ')),
+      alignment: .5,
+    );
+    await tester.tap(find.text('HQ'));
+    await tester.pumpAndSettle();
+    expect(player.resolvedQuality, '320');
+    expect(find.text('播放音质'), findsNothing);
+    expect(find.text('HQ'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(playerRoute.isCurrent, isTrue);

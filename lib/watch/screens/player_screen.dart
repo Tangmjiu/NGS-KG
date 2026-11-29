@@ -9,6 +9,8 @@ import 'package:provider/provider.dart';
 import 'package:wear_plus/wear_plus.dart';
 import 'package:wearable_rotary/wearable_rotary.dart';
 
+import '../../constants/quality.dart';
+import '../../models/song.dart';
 import '../../providers/player_provider.dart';
 import '../../services/song_comments_service.dart';
 import '../utils/format.dart';
@@ -20,6 +22,7 @@ import '../widgets/watch_player_primitives.dart';
 import '../widgets/watch_scaffold.dart';
 import '../widgets/watch_transport_face.dart';
 import 'lyrics_screen.dart';
+import 'login_screen.dart' show WatchFlowPage;
 import 'queue_screen.dart';
 import 'song_comments_screen.dart';
 import 'downloaded_tracks_screen.dart';
@@ -303,12 +306,86 @@ class _PlayerOptionsState extends State<_PlayerOptions> {
                   title: '音质',
                   subtitle: player.resolvedQualityLabel,
                   leading: const Icon(Icons.audiotrack_rounded),
+                  trailing: song == null || song.isLocal
+                      ? null
+                      : const Icon(Icons.chevron_right_rounded),
+                  onTap: song == null || song.isLocal || player.isLoading
+                      ? null
+                      : () => Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => _PlaybackQualityPage(song: song),
+                          ),
+                        ),
                 ),
               ],
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _PlaybackQualityPage extends StatefulWidget {
+  const _PlaybackQualityPage({required this.song});
+
+  final Song song;
+
+  @override
+  State<_PlaybackQualityPage> createState() => _PlaybackQualityPageState();
+}
+
+class _PlaybackQualityPageState extends State<_PlaybackQualityPage> {
+  String? _pending;
+  bool _failed = false;
+
+  Future<void> _select(PlayerProvider player, String quality) async {
+    if (_pending != null || !identical(player.currentSong, widget.song)) return;
+    setState(() {
+      _pending = quality;
+      _failed = false;
+    });
+    final success = await player.setQuality(quality);
+    if (!mounted) return;
+    if (success && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop();
+    } else {
+      setState(() {
+        _pending = null;
+        _failed = !success;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final player = context.watch<PlayerProvider>();
+    final current = identical(player.currentSong, widget.song);
+    return WatchFlowPage(
+      title: '播放音质',
+      children: [
+        if (!current)
+          const Text('歌曲已切换', textAlign: TextAlign.center)
+        else ...[
+          if (_failed) const Text('无法播放该音质', textAlign: TextAlign.center),
+          for (final quality in Quality.levels)
+            RoundListTile(
+              title: Quality.label(quality),
+              selected: player.isCurrentQuality(quality),
+              trailing: _pending == quality
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : player.isCurrentQuality(quality)
+                  ? const Icon(Icons.check_rounded)
+                  : null,
+              onTap: _pending != null || player.isLoading
+                  ? null
+                  : () => _select(player, quality),
+            ),
+        ],
+      ],
     );
   }
 }
