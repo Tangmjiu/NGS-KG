@@ -11,6 +11,7 @@ import '../../providers/auth_provider.dart';
 import '../../providers/liked_songs_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/playlist_provider.dart';
+import '../widgets/download_all_button.dart';
 import '../widgets/watch_scaffold.dart';
 import '../widgets/watch_scroll_list.dart';
 import '../widgets/watch_song_tile.dart';
@@ -58,6 +59,15 @@ class _WatchPlaylistListScreenState extends State<WatchPlaylistListScreen> {
       body: Column(
         children: [
           const WatchCatalogTitle('我的歌单'),
+          if (auth.isLoggedIn)
+            _SortToggle(
+              mode: provider.sortMode,
+              onTap: () => provider.setSortMode(
+                provider.sortMode == PlaylistSortMode.newestFirst
+                    ? PlaylistSortMode.oldestFirst
+                    : PlaylistSortMode.newestFirst,
+              ),
+            ),
           Expanded(
             child: !auth.isLoggedIn
                 ? WatchCatalogNotice(
@@ -90,6 +100,48 @@ class _WatchPlaylistListScreenState extends State<WatchPlaylistListScreen> {
                   ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 排序切换小胶囊：显示当前排序方式，点击在 新到旧 / 旧到新 间切换
+class _SortToggle extends StatelessWidget {
+  const _SortToggle({required this.mode, required this.onTap});
+  final PlaylistSortMode mode;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Material(
+        color: theme.colorScheme.surfaceContainerHighest,
+        shape: const StadiumBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.sort_rounded,
+                  size: 13,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  mode.label,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -264,29 +316,38 @@ class _WatchPlaylistSongsScreenState extends State<WatchPlaylistSongsScreen> {
                     itemBuilder: (context, index) {
                       final player = context.read<PlayerProvider>();
                       if (index == 0) {
-                        return Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            IconButton.filledTonal(
-                              tooltip: '随机播放',
-                              icon: const Icon(Icons.shuffle_rounded),
-                              onPressed: () {
-                                final shuffled = List<Song>.of(songs)
-                                  ..shuffle();
-                                player.playSong(
-                                  shuffled.first,
-                                  playlist: shuffled,
-                                );
-                              },
-                            ),
-                            const SizedBox(width: 8),
-                            IconButton.filled(
-                              tooltip: '播放全部',
-                              icon: const Icon(Icons.play_arrow_rounded),
-                              onPressed: () =>
-                                  player.playSong(songs.first, playlist: songs),
-                            ),
-                          ],
+                        return SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton.filledTonal(
+                                tooltip: '随机播放',
+                                icon: const Icon(Icons.shuffle_rounded),
+                                onPressed: () {
+                                  final shuffled = List<Song>.of(songs)
+                                    ..shuffle();
+                                  player.playSong(
+                                    shuffled.first,
+                                    playlist: shuffled,
+                                  );
+                                },
+                              ),
+                              const SizedBox(width: 8),
+                              IconButton.filled(
+                                tooltip: '播放全部',
+                                icon: const Icon(Icons.play_arrow_rounded),
+                                onPressed: () =>
+                                    player.playSong(songs.first, playlist: songs),
+                              ),
+                              const SizedBox(width: 8),
+                              WatchDownloadAllButton(
+                                songs: songs,
+                                compact: true,
+                                playlist: widget.playlist,
+                              ),
+                            ],
+                          ),
                         );
                       }
                       final song = songs[index - 1];

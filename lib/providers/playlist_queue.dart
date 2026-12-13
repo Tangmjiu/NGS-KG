@@ -38,6 +38,24 @@ class PlaylistQueue extends ValueNotifier<int> {
   int get currentIndex => _currentIndex;
   PlayMode get playMode => _playMode;
   bool get isLoadingMore => _isLoadingMore;
+
+  /// 当前是否处于播放列表末尾（自然播完后不再有下一首）。
+  /// 单曲循环永不到头；随机模式按洗牌序列判断。
+  bool get isAtEndOfList {
+    if (_playlist.isEmpty) return true;
+    switch (_playMode) {
+      case PlayMode.shuffle:
+        if (_shuffleOrder.isEmpty) {
+          return _currentIndex + 1 >= _playlist.length;
+        }
+        return _shufflePos + 1 >= _shuffleOrder.length;
+      case PlayMode.repeatOne:
+        return false;
+      case PlayMode.sequential:
+      case PlayMode.radio:
+        return _currentIndex + 1 >= _playlist.length;
+    }
+  }
   Song? get currentSong =>
       _playlist.isNotEmpty && _currentIndex < _playlist.length
           ? _playlist[_currentIndex]

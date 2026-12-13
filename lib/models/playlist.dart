@@ -11,6 +11,9 @@ class Playlist {
   final String? globalCollectionId;
   final int? createUserId;
 
+  /// 创建/添加时间（Unix 秒）。接口未提供时为 null，排序时回退接口顺序。
+  final int? createTime;
+
   const Playlist({
     required this.id,
     required this.name,
@@ -20,6 +23,7 @@ class Playlist {
     this.songs,
     this.globalCollectionId,
     this.createUserId,
+    this.createTime,
   });
 
   factory Playlist.fromJson(Map<String, dynamic> json) {
@@ -33,7 +37,41 @@ class Playlist {
       createUserId: _toInt(json['list_create_userid'] ?? json['create_userid'] ?? json['suid'] ?? 0) != 0
           ? _toInt(json['list_create_userid'] ?? json['create_userid'] ?? json['suid'] ?? 0)
           : null,
+      createTime: _parseTime(json),
     );
+  }
+
+  /// 兼容各种时间字段与格式（int 秒/毫秒、数字串、日期串）
+  static int? _parseTime(Map<String, dynamic> json) {
+    for (final key in const [
+      'create_time',
+      'createTime',
+      'addtime',
+      'add_time',
+      'publish_time',
+      'list_create_time',
+      'uptime',
+    ]) {
+      final t = _toEpoch(json[key]);
+      if (t != null) return t;
+    }
+    return null;
+  }
+
+  static int? _toEpoch(dynamic v) {
+    if (v == null) return null;
+    if (v is int) return v > 20000000000 ? v ~/ 1000 : v;
+    if (v is num) {
+      final i = v.toInt();
+      return i > 20000000000 ? i ~/ 1000 : i;
+    }
+    if (v is String) {
+      final n = int.tryParse(v);
+      if (n != null && n > 0) return n > 20000000000 ? n ~/ 1000 : n;
+      final d = DateTime.tryParse(v) ?? DateTime.tryParse(v.replaceFirst(' ', 'T'));
+      if (d != null) return d.millisecondsSinceEpoch ~/ 1000;
+    }
+    return null;
   }
 
   static int _toInt(dynamic v) {

@@ -5,7 +5,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:wearable_rotary/wearable_rotary.dart';
+import '../utils/gesture_config.dart';
+import '../utils/rotary_input.dart';
 
 import '../utils/watch_layout.dart';
 import 'watch_player_primitives.dart' show watchPlayerSpring;
@@ -62,22 +63,54 @@ class _WatchScrollListState extends State<WatchScrollList>
   }
 
   void _turn(RotaryEvent event) {
-    if (!_ready ||
-        ModalRoute.of(context)?.isCurrent != true ||
-        !TickerMode.valuesOf(context).enabled) {
+    if (GestureConfig.instance.isWearOs) {
+      // ── Wear OS：严格守卫 + 弹簧动画 ──
+      // 路由非当前 / TickerMode 停用时不响应，避免被遮住的页面偷吃表冠。
+      if (!_ready ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          !TickerMode.valuesOf(context).enabled) {
+        return;
+      }
+      _lastInteraction = DateTime.now();
+      final extent = widget.itemExtent ?? 52.0;
+      final delta = (event.magnitude?.abs() ?? extent).clamp(1.0, extent * 2);
+      final base = _motion.isAnimating ? _destination! : _controller.offset;
+      _scroll(
+        base + (event.direction == RotaryDirection.clockwise ? delta : -delta),
+      );
       return;
     }
-    _lastInteraction = DateTime.now();
-    final extent = widget.itemExtent ?? 52.0;
-    final delta = (event.magnitude?.abs() ?? extent).clamp(1.0, extent * 2);
-    final base = _motion.isAnimating ? _destination! : _controller.offset;
-    _scroll(
-      base + (event.direction == RotaryDirection.clockwise ? delta : -delta),
-    );
+
+    // ── AOSP 定制手表（ColorOS Watch 等）：宽松守卫 + 直接滚动 ──
+    // TickerMode 在这些设备上可能误报 disabled，ModalRoute null 视为可见
+    // （顶层容器无路由属正常情况）；动画链同样可能整条静默失效，故直接
+    // jumpTo，保证表冠可用优先。
+    if (!_ready || (ModalRoute.of(context)?.isCurrent == false)) {
+      return;
+    }
+    try {
+      _lastInteraction = DateTime.now();
+      // 正在进行的自动定位立即取消，把控制权交给用户
+      _motion.stop();
+      final extent = widget.itemExtent ?? 52.0;
+      final delta = (event.magnitude?.abs() ?? extent).clamp(1.0, extent * 2);
+      final pos = _controller.position;
+      final base = pos.pixels;
+      final target = (base +
+              (event.direction == RotaryDirection.clockwise ? delta : -delta))
+          .clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      if (target != base) _controller.jumpTo(target);
+    } catch (e) {
+      debugPrint('WatchScrollList._turn error: $e');
+    }
   }
 
   void _move() {
-    if (!_ready || ModalRoute.of(context)?.isCurrent != true) {
+    // 仅 autoScrollTo 平滑定位用；守卫与 _turn 的平台模式保持一致
+    final visible = GestureConfig.instance.isWearOs
+        ? ModalRoute.of(context)?.isCurrent == true
+        : ModalRoute.of(context)?.isCurrent != false;
+    if (!_ready || !visible) {
       _motion.stop();
       return;
     }
@@ -186,7 +219,7 @@ class _WatchScrollListState extends State<WatchScrollList>
             itemCount: widget.itemCount,
             itemBuilder: (context, index) {
               final item = widget.itemBuilder(context, index);
-              if (!round || reduceMotion || extent == null || height <= 0) {
+              if (!round || reduceMotion || extent == null || height <= 0 || !height.isFinite) {
                 return item;
               }
               return AnimatedBuilder(
@@ -202,12 +235,11 @@ class _WatchScrollListState extends State<WatchScrollList>
                     1.0,
                   );
                   final edge = distance * distance;
+                  // 仅做轻微透明度渐变（边缘淡出 12%），不用 Transform.scale。
+                  // scale 会让列表项大小不一、间距错乱，圆屏上看起来像布局混乱。
                   return Opacity(
-                    opacity: 1 - 0.23 * edge,
-                    child: Transform.scale(
-                      scale: 1 - 0.12 * edge,
-                      child: child,
-                    ),
+                    opacity: 1 - 0.12 * edge,
+                    child: child,
                   );
                 },
               );
