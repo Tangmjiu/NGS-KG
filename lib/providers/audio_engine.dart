@@ -458,7 +458,7 @@ class AudioEngine {
     _switchingQuality = false;
     if (_fadeTimer?.isActive == true) {
       _fadeTimer?.cancel();
-      setVolume(1.0);
+      setVolume(_targetVolume);
     }
     _stopping = _player.stop().catchError((Object e) {
       Log.w('audio_engine', 'stop failed (${e.runtimeType})');
@@ -490,8 +490,20 @@ class AudioEngine {
 
   double get volume => _player.volume;
 
+  /// 用户设定的目标音量（0.0–1.0）。淡入淡出结束后恢复到该值。
+  double _targetVolume = 1.0;
+  double get targetVolume => _targetVolume;
+
+  /// 设置用户目标音量并立即应用
   void setVolume(double volume) {
-    unawaited(_player.setVolume(volume).catchError((Object _) {}));
+    if (!volume.isFinite) return;
+    _targetVolume = volume.clamp(0.0, 1.0);
+    _applyVolume(_targetVolume);
+  }
+
+  /// 瞬时设置播放器音量（淡入淡出用，不改动用户目标音量）
+  void _applyVolume(double volume) {
+    unawaited(_player.setVolume(volume.clamp(0.0, 1.0)).catchError((Object _) {}));
   }
 
   void setSpeed(double speed) {
@@ -508,10 +520,13 @@ class AudioEngine {
     _fadeTimer?.cancel();
     final steps = (crossfadeMs / 50).round().clamp(5, 100);
     final interval = Duration(milliseconds: crossfadeMs ~/ steps);
-    setVolume(0.0);
+    _applyVolume(0.0);
     _fadeTimer = Timer.periodic(interval, (timer) {
-      setVolume((timer.tick / steps).clamp(0.0, 1.0));
-      if (timer.tick >= steps) timer.cancel();
+      _applyVolume(timer.tick / steps * _targetVolume);
+      if (timer.tick >= steps) {
+        _applyVolume(_targetVolume);
+        timer.cancel();
+      }
     });
   }
 

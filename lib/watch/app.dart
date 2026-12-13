@@ -8,10 +8,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:wear_plus/wear_plus.dart';
-import 'package:wearable_rotary/wearable_rotary.dart';
+import 'utils/rotary_input.dart';
 
+import '../providers/audio_settings_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/player_provider.dart';
+import '../services/download_manager_service.dart';
+import '../services/listen_while_download.dart';
 import '../utils/error_dialog.dart';
 import '../utils/navigation.dart';
 import 'screens/hubs.dart';
@@ -40,12 +43,31 @@ class _NGSKGWearAppState extends State<NGSKGWearApp> {
   /// null=加载中；true=已完成引导
   bool? _onboardingDone;
 
+  /// 边听边下：监听播放器切歌，自动下载正在播的在线歌曲
+  ListenWhileDownloadService? _listenWhileDownload;
+
   @override
   void initState() {
     super.initState();
     WatchOnboardingScreen.isDone().then((done) {
       if (mounted) setState(() => _onboardingDone = done);
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _listenWhileDownload ??= ListenWhileDownloadService(
+      context.read<PlayerProvider>(),
+      context.read<DownloadManagerService>(),
+      context.read<AudioSettingsProvider>(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _listenWhileDownload?.dispose();
+    super.dispose();
   }
 
   @override
@@ -124,20 +146,22 @@ class _WatchHomeState extends State<WatchHome> {
   void initState() {
     super.initState();
     _rotarySub = rotaryEvents.listen((event) {
-      if (!mounted || _ambient || ModalRoute.of(context)?.isCurrent != true) {
+      if (!mounted || _ambient || (ModalRoute.of(context)?.isCurrent == false)) {
         return;
       }
-      final scroll = _hubScroll[_currentPage];
-      if (!scroll.hasClients || !scroll.position.hasContentDimensions) return;
-      final position = scroll.position;
-      final step = (event.magnitude?.abs() ?? 28.0).clamp(6.0, 60.0);
-      final delta = event.direction == RotaryDirection.clockwise ? step : -step;
-      scroll.jumpTo(
-        (position.pixels + delta).clamp(
-          position.minScrollExtent,
-          position.maxScrollExtent,
-        ),
-      );
+      try {
+        final scroll = _hubScroll[_currentPage];
+        if (!scroll.hasClients || !scroll.position.hasContentDimensions) return;
+        final position = scroll.position;
+        final step = (event.magnitude?.abs() ?? 28.0).clamp(6.0, 60.0);
+        final delta = event.direction == RotaryDirection.clockwise ? step : -step;
+        scroll.jumpTo(
+          (position.pixels + delta).clamp(
+            position.minScrollExtent,
+            position.maxScrollExtent,
+          ),
+        );
+      } catch (_) {}
     });
   }
 

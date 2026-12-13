@@ -4,10 +4,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/playlist.dart';
 import '../../models/rank_entry.dart';
 import '../../models/song.dart';
 import '../../providers/player_provider.dart';
 import '../../services/music_service.dart';
+import '../widgets/download_all_button.dart';
 import '../widgets/watch_cover_art.dart';
 import '../widgets/watch_scaffold.dart';
 import '../widgets/watch_scroll_list.dart';
@@ -219,24 +221,42 @@ class _WatchRankSongsScreenState extends State<WatchRankSongsScreen> {
                     icon: Icons.music_note_outlined,
                   );
                 }
-                return WatchScrollList(
-                  itemCount: songs.length,
-                  itemExtent: 52,
-                  itemBuilder: (context, i) {
-                    final song = songs[i];
-                    return WatchSongTile.fromSong(
-                      song: song,
-                      rank: i + 1,
-                      isPlaying: watchSameSong(current, song),
-                      onTap: () {
-                        context.read<PlayerProvider>().playSong(
-                          song,
-                          playlist: songs,
-                        );
-                        Navigator.pop(context);
-                      },
-                    );
-                  },
+                return Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: WatchDownloadAllButton(
+                        songs: songs,
+                        playlist: Playlist(
+                          id: 0,
+                          name: widget.rank.name,
+                          globalCollectionId: 'rank_${widget.rank.name}',
+                          trackCount: songs.length,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: WatchScrollList(
+                        itemCount: songs.length,
+                        itemExtent: 52,
+                        itemBuilder: (context, i) {
+                          final song = songs[i];
+                          return WatchSongTile.fromSong(
+                            song: song,
+                            rank: i + 1,
+                            isPlaying: watchSameSong(current, song),
+                            onTap: () {
+                              context.read<PlayerProvider>().playSong(
+                                song,
+                                playlist: songs,
+                              );
+                              Navigator.pop(context);
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ],
                 );
               },
             ),

@@ -121,7 +121,8 @@ class DownloadManagerService extends ChangeNotifier {
            Dio(
              BaseOptions(
                connectTimeout: const Duration(seconds: 12),
-               receiveTimeout: const Duration(seconds: 30),
+               // 手表网络较慢，两次数据包间隔放宽到 90s，避免大文件被误掐断
+               receiveTimeout: const Duration(seconds: 90),
              ),
            );
 
@@ -240,6 +241,38 @@ class DownloadManagerService extends ChangeNotifier {
     return null;
   }
 
+  ///  hash 解析本地已下载曲目为可播放 Song（带 filePath/封面/歌词）。
+  /// 任一音质命中即返回；无缓存返回 null。
+  ///
+  /// 播放器用它做「缓存优先」：有网也先播本地整文件，省流量且秒开。
+  Song? localResolve(Song song) {
+    final hash = song.hash?.toLowerCase();
+    if (hash == null || hash.isEmpty) return null;
+    for (final track in _tracks) {
+      if (track.sourceHash == hash) return track.toSong();
+    }
+    return null;
+  }
+
+  /// 已下载歌曲占用的磁盘字节数（音频+封面+歌词，含未登记成功的残留目录）。
+  /// 统计整个 offline_music 目录，反映真实占用。
+  Future<int> storageBytes() async {
+    try {
+      final root = await _root();
+      var total = 0;
+      await for (final entity in root.list(followLinks: false, recursive: true)) {
+        if (entity is File) {
+          try {
+            total += await entity.length();
+          } catch (_) {}
+        }
+      }
+      return total;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   Future<DownloadedTrack> save(Song song, DownloadVariant variant) async {
     if (_busy) throw StateError('Download in progress');
     _busy = true;
@@ -252,11 +285,18 @@ class DownloadManagerService extends ChangeNotifier {
       final cached = existing(song, variant.quality);
       if (cached != null) return cached;
       final available = await variantsFor(song);
+      // 接口两次返回的 size 可能有微小漂移，严格匹配失败时放宽到
+      // quality+hash，再不行直接沿用调用方传入的档位，
+      // 避免 firstWhere 抛 StateError 被当成下载失败。
       final selected = available.firstWhere(
         (v) =>
             v.quality == variant.quality &&
             v.hash == variant.hash &&
             v.bytes == variant.bytes,
+        orElse: () => available.firstWhere(
+          (v) => v.quality == variant.quality && v.hash == variant.hash,
+          orElse: () => variant,
+        ),
       );
       final resolve = await _music.getSongUrl(
         song.id,
@@ -279,23 +319,44 @@ class DownloadManagerService extends ChangeNotifier {
         uri,
         audio.path,
         cancelToken: token,
-        onReceiveProgress: (received, _) {
-          if (received > selected.bytes) token.cancel('Too many bytes');
-          final next = (received / selected.bytes).clamp(0.0, 1.0);
+        onReceiveProgress: (received, total) {
+          // 接口报的 size 只是估值，CDN 实际字节数常有出入。
+          // 超限保护放宽到 1.5×+1MB，防错误页/爆量，不误杀正常文件。
+          if (received > selected.bytes * 1.5 + 1024 * 1024) {
+            token.cancel('Too many bytes');
+          }
+          // 进度分母优先用服务器 Content-Length（total<=0 表示未知），回落到接口估值
+          final expected = total > 0 ? total : selected.bytes;
+          final next = (received / expected).clamp(0.0, 1.0);
           if (_progress == null || (next - _progress!).abs() >= .01) {
             _progress = next;
             _notify();
           }
         },
       );
-      // 大小是硬性校验：截断或错档位一律丢弃。上游 quality hash 未必就是文件
-      // MD5，因此哈希只在能对上时才算通过，对不上留痕但不阻断可用下载。
-      if (await audio.length() != selected.bytes) {
-        throw const FormatException('Incomplete rendition');
+      // 收尾校验以实际文件为准：
+      //   1) 大小下限防错误页/空响应
+      //   2) 音频魔数确认是真音频（JSON/HTML 错误页必不匹配）
+      //   3) 与接口 size 出入只警告——CDN 字节数与 quality_vip 的 size
+      //      字段不一致是常态，不能拿估值做硬校验（会导致进度条走完仍报失败）
+      final actualBytes = await audio.length();
+      if (actualBytes < 16 * 1024) {
+        Log.w('download_manager', '下载文件过小 ${actualBytes}B，丢弃');
+        throw const FormatException('Audio too small');
+      }
+      if (!await _looksLikeAudio(audio, format)) {
+        Log.w('download_manager', '魔数校验失败（format=$format），疑似错误页，丢弃');
+        throw const FormatException('Not an audio file');
+      }
+      if (actualBytes != selected.bytes) {
+        Log.w(
+          'download_manager',
+          '实际大小 $actualBytes 与接口 size ${selected.bytes} 不一致，按实际大小入库',
+        );
       }
       final digest = (await md5.bind(audio.openRead()).first).toString();
       if (digest != selected.hash) {
-        Log.w('download_manager', '音质哈希与文件摘要不一致，按大小校验通过继续');
+        Log.w('download_manager', '音质哈希与文件摘要不一致，按魔数校验通过继续');
       }
       final record = <String, dynamic>{
         'id': song.id,
@@ -308,7 +369,7 @@ class DownloadManagerService extends ChangeNotifier {
         'hash': hash,
         'quality': selected.quality,
         'format': format,
-        'bytes': selected.bytes,
+        'bytes': actualBytes,
         'downloadedAt': DateTime.now().millisecondsSinceEpoch,
         'coverUrl': song.albumCoverUrl,
       };
@@ -317,7 +378,10 @@ class DownloadManagerService extends ChangeNotifier {
       ).writeAsString(jsonEncode(record), flush: true);
       final destination = Directory(p.join(root.path, key));
       if (await destination.exists()) {
-        throw const FileSystemException('Download directory already exists');
+        // 残留孤儿目录（上次中断/校验失败遗留）：清掉重建，
+        // 否则 rename 撞已存在目录会误报"下载失败"。
+        Log.w('download_manager', '清理残留目录 $key');
+        await destination.delete(recursive: true);
       }
       final track = DownloadedTrack._(
         await staging.rename(destination.path),
@@ -465,6 +529,49 @@ class DownloadManagerService extends ChangeNotifier {
       _tracks = List.unmodifiable(_tracks.where((item) => item != track));
     } finally {
       _done();
+    }
+  }
+
+  /// 校验文件头魔数，确认是真音频而非 JSON/HTML 错误页
+  Future<bool> _looksLikeAudio(File file, String format) async {
+    RandomAccessFile? raf;
+    try {
+      raf = await file.open();
+      final head = await raf.read(12);
+      if (head.length < 4) return false;
+      bool eq(int i, List<int> sig) {
+        if (head.length < i + sig.length) return false;
+        for (var k = 0; k < sig.length; k++) {
+          if (head[i + k] != sig[k]) return false;
+        }
+        return true;
+      }
+
+      switch (format) {
+        case 'mp3':
+          // ID3 标签 或 MPEG 帧同步头
+          return eq(0, [0x49, 0x44, 0x33]) ||
+              (head[0] == 0xFF && (head[1] & 0xE0) == 0xE0);
+        case 'flac':
+          return eq(0, [0x66, 0x4C, 0x61, 0x43]); // 'fLaC'
+        case 'ogg':
+        case 'opus':
+          return eq(0, [0x4F, 0x67, 0x67, 0x53]); // 'OggS'
+        case 'wav':
+          return eq(0, [0x52, 0x49, 0x46, 0x46]); // 'RIFF'
+        case 'm4a':
+          return eq(4, [0x66, 0x74, 0x79, 0x70]); // 'ftyp'
+        case 'aac':
+          // ADTS 帧同步 或 MP4 容器
+          return (head[0] == 0xFF && (head[1] & 0xF0) == 0xF0) ||
+              eq(4, [0x66, 0x74, 0x79, 0x70]);
+        default:
+          return true; // 未知格式不过滤
+      }
+    } catch (_) {
+      return false;
+    } finally {
+      await raf?.close();
     }
   }
 

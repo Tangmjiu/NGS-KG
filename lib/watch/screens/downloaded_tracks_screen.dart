@@ -1,6 +1,8 @@
 // Copyright (c) 2025-2026 mjiutang
 // SPDX-License-Identifier: MIT
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -49,8 +51,14 @@ class _WatchDownloadManagementScreenState
     try {
       await context.read<DownloadManagerService>().save(widget.song, variant);
       if (mounted) setState(() => _message = '已下载到手表');
-    } catch (_) {
-      if (mounted) setState(() => _message = '下载未完成，请重试。');
+    } catch (e) {
+      final reason = switch (e) {
+        FormatException() => '文件校验未通过，可换音质重试',
+        FileSystemException() => '存储冲突，请重试',
+        StateError() => '正在下载其他歌曲，稍后再试',
+        _ => '网络异常，请重试',
+      };
+      if (mounted) setState(() => _message = '下载失败：$reason');
     }
   }
 

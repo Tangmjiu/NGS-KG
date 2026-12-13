@@ -18,8 +18,26 @@ class WatchPlayerInsets extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final layout = WatchLayout.of(context);
-    return SafeArea(
-      minimum: EdgeInsets.all(layout.isRound ? layout.diameter * 0.12 : 8),
+    // 不用 SafeArea — ColorOS Watch 的 MediaQuery.padding 不可预测，
+    // 可能叠加异常系统 inset 挤爆内容。显式控制全部边距。
+    //
+    // 圆屏几何：内接正方形水平边距 = diameter × 0.146。
+    // 顶部额外预留时间文本（~22px），故 top 取 diameter × 0.12；
+    // 底部弧度较缓，取 diameter × 0.09。
+    if (!layout.isRound) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: child,
+      );
+    }
+    final d = layout.diameter;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        (d * 0.135).clamp(16.0, 44.0), // 水平：接近内接正方形
+        (d * 0.115).clamp(22.0, 36.0), // 顶部：时间文本 + 上弧
+        (d * 0.135).clamp(16.0, 44.0),
+        (d * 0.09).clamp(16.0, 30.0), // 底部：下弧
+      ),
       child: child,
     );
   }

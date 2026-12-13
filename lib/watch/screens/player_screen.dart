@@ -7,10 +7,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:wear_plus/wear_plus.dart';
-import 'package:wearable_rotary/wearable_rotary.dart';
+import '../utils/rotary_input.dart';
 
 import '../../constants/quality.dart';
 import '../../models/song.dart';
+import '../../providers/mixins.dart' show SleepTimerMode;
 import '../../providers/player_provider.dart';
 import '../../services/song_comments_service.dart';
 import '../utils/format.dart';
@@ -46,12 +47,14 @@ class _WatchPlayerScreenState extends State<WatchPlayerScreen> {
   void initState() {
     super.initState();
     _rotary = rotaryEvents.listen((event) {
-      if (!mounted || _ambient || ModalRoute.of(context)?.isCurrent != true) {
+      if (!mounted || _ambient || (ModalRoute.of(context)?.isCurrent == false)) {
         return;
       }
-      final steps = ((event.magnitude ?? 25) / 25).clamp(1, 4).round();
-      final delta = event.direction == RotaryDirection.clockwise ? .04 : -.04;
-      _adjustVolume(steps * delta);
+      try {
+        final steps = ((event.magnitude ?? 25) / 25).clamp(1, 4).round();
+        final delta = event.direction == RotaryDirection.clockwise ? .04 : -.04;
+        _adjustVolume(steps * delta);
+      } catch (_) {}
     });
   }
 
@@ -303,6 +306,28 @@ class _PlayerOptionsState extends State<_PlayerOptions> {
                   ),
                 ),
                 RoundListTile(
+                  title: '音量',
+                  subtitle: '${(player.volume * 100).round()}%',
+                  leading: const Icon(Icons.volume_up_rounded),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const _VolumePage(),
+                    ),
+                  ),
+                ),
+                RoundListTile(
+                  title: '定时停止',
+                  subtitle: sleepTimerLabel(player),
+                  leading: const Icon(Icons.bedtime_outlined),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const _SleepTimerPage(),
+                    ),
+                  ),
+                ),
+                RoundListTile(
                   title: '音质',
                   subtitle: player.resolvedQualityLabel,
                   leading: const Icon(Icons.audiotrack_rounded),
@@ -322,6 +347,160 @@ class _PlayerOptionsState extends State<_PlayerOptions> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 定时停止当前状态文案（播放选项列表副标题）
+String sleepTimerLabel(PlayerProvider player) {
+  switch (player.sleepMode) {
+    case SleepTimerMode.timed:
+      final remaining = player.sleepTimerRemaining ?? Duration.zero;
+      return '倒计时 ${formatWatchDuration(remaining)}';
+    case SleepTimerMode.afterSong:
+      return '播完这首';
+    case SleepTimerMode.afterPlaylist:
+      return '播完播放列表';
+    case SleepTimerMode.off:
+      return '未开启';
+  }
+}
+
+/// 音量调节页：大号百分比 + 滑块 + 步进按钮（圆屏友好）
+class _VolumePage extends StatelessWidget {
+  const _VolumePage();
+
+  static const _step = 0.05;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = context.watch<PlayerProvider>();
+    final volume = player.volume;
+    final percent = (volume * 100).round();
+    return WatchFlowPage(
+      title: '音量',
+      children: [
+        Center(
+          child: Text(
+            '$percent%',
+            style: Theme.of(context).textTheme.displaySmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+        Slider(
+          value: volume,
+          onChanged: player.setVolume,
+        ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            IconButton.filledTonal(
+              tooltip: '减小',
+              style: IconButton.styleFrom(minimumSize: const Size.square(48)),
+              icon: const Icon(Icons.remove_rounded),
+              onPressed: volume <= 0
+                  ? null
+                  : () => player.setVolume(volume - _step),
+            ),
+            const SizedBox(width: 10),
+            IconButton.filledTonal(
+              tooltip: '静音',
+              style: IconButton.styleFrom(minimumSize: const Size.square(48)),
+              icon: const Icon(Icons.volume_off_rounded),
+              onPressed: volume <= 0 ? null : () => player.setVolume(0),
+            ),
+            const SizedBox(width: 10),
+            IconButton.filledTonal(
+              tooltip: '增大',
+              style: IconButton.styleFrom(minimumSize: const Size.square(48)),
+              icon: const Icon(Icons.add_rounded),
+              onPressed: volume >= 1
+                  ? null
+                  : () => player.setVolume(volume + _step),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Center(
+          child: Text(
+            '步进 5% · 音量会记住，下次启动仍然生效',
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 定时停止设置页（酷狗式：倒计时档位 + 播完这首 + 播完播放列表）
+class _SleepTimerPage extends StatelessWidget {
+  const _SleepTimerPage();
+
+  static const _presets = [10, 20, 30, 60, 90, 120];
+
+  @override
+  Widget build(BuildContext context) {
+    final player = context.watch<PlayerProvider>();
+    final mode = player.sleepMode;
+    final total = player.sleepTimerTotal;
+    return WatchFlowPage(
+      title: '定时停止',
+      children: [
+        for (final minutes in _presets)
+          RoundListTile(
+            title: '$minutes 分钟',
+            leading: const Icon(Icons.timer_outlined),
+            selected: mode == SleepTimerMode.timed &&
+                total == Duration(minutes: minutes),
+            trailing: mode == SleepTimerMode.timed &&
+                    total == Duration(minutes: minutes)
+                ? const Icon(Icons.check_rounded)
+                : null,
+            onTap: () {
+              player.setSleepTimer(Duration(minutes: minutes));
+              Navigator.of(context).pop();
+            },
+          ),
+        RoundListTile(
+          title: '播完这首',
+          subtitle: '当前歌曲结束后停止',
+          leading: const Icon(Icons.music_note_rounded),
+          selected: mode == SleepTimerMode.afterSong,
+          trailing: mode == SleepTimerMode.afterSong
+              ? const Icon(Icons.check_rounded)
+              : null,
+          onTap: () {
+            player.setSleepAfterSong();
+            Navigator.of(context).pop();
+          },
+        ),
+        RoundListTile(
+          title: '播完播放列表',
+          subtitle: '列表播到最后停止',
+          leading: const Icon(Icons.queue_music_rounded),
+          selected: mode == SleepTimerMode.afterPlaylist,
+          trailing: mode == SleepTimerMode.afterPlaylist
+              ? const Icon(Icons.check_rounded)
+              : null,
+          onTap: () {
+            player.setSleepAfterPlaylist();
+            Navigator.of(context).pop();
+          },
+        ),
+        if (mode != SleepTimerMode.off)
+          RoundListTile(
+            title: '取消定时',
+            leading: const Icon(Icons.close_rounded),
+            onTap: () {
+              player.cancelSleepTimer();
+              Navigator.of(context).pop();
+            },
+          ),
+      ],
     );
   }
 }

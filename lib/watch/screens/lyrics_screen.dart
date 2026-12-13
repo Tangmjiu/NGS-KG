@@ -9,7 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter_lyric/core/lyric_model.dart' show LyricLine;
 import 'package:provider/provider.dart';
-import 'package:wearable_rotary/wearable_rotary.dart';
+import '../utils/rotary_input.dart';
 
 import '../../providers/player_provider.dart';
 import '../widgets/watch_player_primitives.dart';
@@ -43,16 +43,18 @@ class _WatchLyricsScreenState extends State<WatchLyricsScreen>
       ..addListener(() => _jumpTo(_spring.value));
     _rotary = rotaryEvents.listen((event) {
       if (!mounted ||
-          ModalRoute.of(context)?.isCurrent != true ||
-          !_scroll.hasClients) {
+          !_scroll.hasClients ||
+          (ModalRoute.of(context)?.isCurrent == false)) {
         return;
       }
-      _browse();
-      final step = _scroll.position.viewportDimension * .3;
-      _jumpTo(
-        _scroll.offset +
-            (event.direction == RotaryDirection.clockwise ? step : -step),
-      );
+      try {
+        _browse();
+        final step = _scroll.position.viewportDimension * .3;
+        _jumpTo(
+          _scroll.offset +
+              (event.direction == RotaryDirection.clockwise ? step : -step),
+        );
+      } catch (_) {}
     });
   }
 

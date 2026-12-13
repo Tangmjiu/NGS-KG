@@ -28,7 +28,9 @@ if (keystorePropertiesFile.exists()) {
 android {
     namespace "com.mjiutang.ngskg"
     compileSdk 36
-    ndkVersion "28.2.13676358"
+    // 沙箱本地已装 NDK 26.1；原值 28.2.13676358 需额外下载 1GB+。
+    // 16KB 页对齐仅 Wear OS 6 / Android 15+ 需要，目标设备（Android 11）不受影响
+    ndkVersion "26.1.10909125"
 
     compileOptions {
         coreLibraryDesugaringEnabled true
@@ -44,11 +46,15 @@ android {
         applicationId "com.mjiutang.ngskg.wear"
         minSdkVersion 26
         targetSdk 36
-        versionCode flutterVersionCode.toInteger() * 10 + 1
+        // versionCode 直接取 pubspec 的 buildNumber，由 build_watch.sh 每次构建自动 +1，
+        // 保证单调递增 → 系统识别为"升级安装"，覆盖安装不丢数据（登录态/设置/缓存）
+        versionCode flutterVersionCode.toInteger()
         versionName flutterVersionName
-        // 保留 ARM 手表 ABI，并为 x86 Android 虚拟机 / Intel 设备加入 x86_64。
+        // 32 位手表（OPPO Watch X3 为 armeabi-v7a 用户态）只打包 32 位 so。
+        // 引擎侧已用 --target-platform android-arm 限制 v7a，这里同步过滤插件 so，
+        // 避免混合 ABI 包在 64 位优先设备上因缺 libflutter.so 闪退
         ndk {
-            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+            abiFilters 'armeabi-v7a'
         }
     }
 
@@ -75,6 +81,13 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
+            // ndk.abiFilters 只管本模块原生构建；jni/datastore 等插件子模块
+            // 会带出 arm64-v8a / x86_64 的 so 并合并进 APK，需在合并产物层过滤
+            excludes += [
+                'lib/arm64-v8a/**',
+                'lib/x86_64/**',
+                'lib/x86/**',
+            ]
         }
     }
 }

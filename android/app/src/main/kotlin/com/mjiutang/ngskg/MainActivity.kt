@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.IBinder
 import android.provider.MediaStore
+import android.view.KeyEvent
 import android.view.MotionEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -27,14 +28,137 @@ import kotlinx.coroutines.launch
 class MainActivity : FlutterActivity() {
     // ─── Wear OS rotary input forwarding ───
     override fun onGenericMotionEvent(event: MotionEvent?): Boolean {
-        return when {
-            event != null && com.samsung.wearable_rotary.WearableRotaryPlugin.onGenericMotionEvent(event) -> true
-            else -> super.onGenericMotionEvent(event)
+        if (event == null) return super.onGenericMotionEvent(event)
+        // 1) 标准 Wear OS SOURCE_ROTARY_ENCODER
+        if (com.samsung.wearable_rotary.WearableRotaryPlugin.onGenericMotionEvent(event)) return true
+        // 2) 非 Wear OS 表冠可能以滚轮 MotionEvent 派发（AXIS_VSCROLL / AXIS_SCROLL）
+        //    SOURCE_CLASS_SCROLLWHEEL = 0x00000004；部分厂商系统走此路径
+        val src = event.source
+        if (src and 0x00000004 != 0 || src and android.view.InputDevice.SOURCE_MOUSE != 0) {
+            val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            val hScroll = event.getAxisValue(MotionEvent.AXIS_SCROLL)
+            val delta = if (kotlin.math.abs(vScroll) >= kotlin.math.abs(hScroll)) vScroll else hScroll
+            if (delta != 0f) {
+                forwardCrown(
+                    if (delta > 0) "clockwise" else "counterClockwise",
+                    kotlin.math.abs(delta) * 25.0,
+                    -1
+                )
+                return true
+            }
         }
+        return super.onGenericMotionEvent(event)
     }
+
+    // ─── 表冠 KeyEvent 兼容转发（ColorOS Watch 等非 Wear OS 系统）───
+    // 这些系统的表冠可能以 KeyEvent（音量键/方向键/翻页键）而非
+    // SOURCE_ROTARY_ENCODER MotionEvent 派发，wearable_rotary 收不到。
+    // 此处按用户在设置页的映射选择转发到 rotary_fallback 通道，
+    // 由 Dart 侧 rotary_input.dart 合并进统一表冠事件流。
     companion object {
         // 供 MediaButtonReceiver 访问
         var lastService: PlaybackService? = null
+        private var rotarySink: EventChannel.EventSink? = null
+    }
+
+    private fun crownMapping(): String {
+        // 与 Flutter shared_preferences 同库同键（插件以 flutter. 前缀存储）
+        val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        return prefs.getString("flutter.gesture_crown_mapping", "auto") ?: "auto"
+    }
+
+    private fun forwardCrown(direction: String, magnitude: Double, keyCode: Int) {
+        rotarySink?.success(
+            mapOf("direction" to direction, "magnitude" to magnitude, "keyCode" to keyCode)
+        )
+    }
+
+    /// 该按键是否属于表冠映射范围（无论映射模式）
+    /// 覆盖常见表冠/数字表冠/翻页键键值，未识别键值可通过
+    /// 设置页「最近键值」诊断确认后再补充。
+    private fun isCrownKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_VOLUME_UP,
+        KeyEvent.KEYCODE_VOLUME_DOWN,
+        KeyEvent.KEYCODE_DPAD_UP,
+        KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_PAGE_UP,
+        KeyEvent.KEYCODE_PAGE_DOWN,
+        KeyEvent.KEYCODE_NAVIGATE_NEXT,
+        KeyEvent.KEYCODE_NAVIGATE_PREVIOUS,
+        KeyEvent.KEYCODE_NAVIGATE_IN,
+        KeyEvent.KEYCODE_NAVIGATE_OUT,
+        KeyEvent.KEYCODE_MOVE_HOME,
+        KeyEvent.KEYCODE_MOVE_END,
+        KeyEvent.KEYCODE_SCROLL_LOCK,
+        KeyEvent.KEYCODE_STEM_1,
+        KeyEvent.KEYCODE_STEM_2,
+        KeyEvent.KEYCODE_STEM_3,
+        KeyEvent.KEYCODE_STEM_PRIMARY -> true
+        else -> false
+    }
+
+    /// 按映射模式过滤后的方向；不匹配返回 null
+    private fun crownDirection(keyCode: Int, mode: String): String? {
+        val down = keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+            keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_PAGE_DOWN ||
+            keyCode == KeyEvent.KEYCODE_NAVIGATE_NEXT ||
+            keyCode == KeyEvent.KEYCODE_NAVIGATE_IN ||
+            keyCode == KeyEvent.KEYCODE_MOVE_END ||
+            keyCode == KeyEvent.KEYCODE_STEM_2 ||
+            keyCode == KeyEvent.KEYCODE_STEM_3
+        val up = keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+            keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+            keyCode == KeyEvent.KEYCODE_PAGE_UP ||
+            keyCode == KeyEvent.KEYCODE_NAVIGATE_PREVIOUS ||
+            keyCode == KeyEvent.KEYCODE_NAVIGATE_OUT ||
+            keyCode == KeyEvent.KEYCODE_MOVE_HOME ||
+            keyCode == KeyEvent.KEYCODE_STEM_1 ||
+            keyCode == KeyEvent.KEYCODE_STEM_PRIMARY
+        // 顺时针 = 向下滚动；音量/方向键的"减少"方向视为顺时针
+        val dir = when {
+            down -> "clockwise"
+            up -> "counterClockwise"
+            else -> return null
+        }
+        // volume 模式只收音量键，dpad 模式只收方向/翻页/导航键（排除音量）
+        val accepted = when (mode) {
+            "volume" -> keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+                keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+            "dpad" -> keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
+                keyCode != KeyEvent.KEYCODE_VOLUME_DOWN
+            else -> true // auto
+        }
+        return if (accepted) dir else null
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent?): Boolean {
+        if (event == null) return super.dispatchKeyEvent(event)
+        val mode = crownMapping()
+        if (mode != "off" && isCrownKey(event.keyCode)) {
+            val dir = crownDirection(event.keyCode, mode)
+            if (dir != null) {
+                // ACTION_DOWN 转发事件到 Dart
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    forwardCrown(dir, 25.0, event.keyCode)
+                }
+                // 音量键必须拦截（否则弹系统音量条）；
+                // 其余键值放行给 Flutter 键盘系统，HardwareKeyboard 也会收到，
+                // 双路冗余确保任何一条通道失效时表冠仍然可用。
+                val isVolume = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+                    event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                if (isVolume) return true
+            }
+        }
+        // 未映射按键也上报键值（不消费），供设置页诊断显示
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            forwardCrown("unmapped", 0.0, event.keyCode)
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private val CHANNEL_MEDIA = "com.mjiutang.ngskg/media_session"
@@ -77,6 +201,19 @@ class MainActivity : FlutterActivity() {
 
         flutterEngine.plugins.add(LocalAudioMetadata())
         WatchNetworkChannel.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
+
+        // 表冠 KeyEvent 兼容通道：dispatchKeyEvent 转发的事件由此流向 Dart
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.mjiutang.ngskg/rotary_fallback"
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                rotarySink = events
+            }
+            override fun onCancel(arguments: Any?) {
+                rotarySink = null
+            }
+        })
 
         // 媒体播放控制（来自 Flutter 的元数据和状态更新）
         MethodChannel(

@@ -4,7 +4,8 @@
 // 手表布局适配中心 — 圆屏/方屏统一度量入口
 
 import 'package:flutter/material.dart';
-import 'package:wear_plus/wear_plus.dart';
+
+import 'gesture_config.dart';
 
 /// 圆屏/方屏布局度量。
 ///
@@ -33,16 +34,13 @@ class WatchLayout {
   /// 安全获取布局度量（不应抛出）。
   static WatchLayout of(BuildContext context) {
     final mq = MediaQuery.of(context);
-    var round = false;
-    try {
-      round = WatchShape.of(context) == WearShape.round;
-    } catch (_) {
-      round = false;
-    }
-    // 宽高比兜底：明显非正方形的屏幕不可能是圆屏
-    if (mq.size.aspectRatio < 0.8 || mq.size.aspectRatio > 1.25) {
-      round = false;
-    }
+    // 优先级：设置页手动指定 > 强制圆屏默认。
+    // 目标设备 OPPO Watch X3 为 466×466 圆形屏；ColorOS Watch 上
+    // WatchShape 通道返回值不可靠，自动检测不再使用。
+    final bool round = switch (GestureConfig.instance.screenShape) {
+      ScreenShapeMode.square => false,
+      ScreenShapeMode.round || ScreenShapeMode.auto => true,
+    };
     return WatchLayout._(
       isRound: round,
       screenSize: mq.size,

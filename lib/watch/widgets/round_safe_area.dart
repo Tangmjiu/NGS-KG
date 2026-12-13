@@ -5,7 +5,8 @@
 // 同时处理系统状态栏/导航栏 inset，替代 SafeArea
 
 import 'package:flutter/material.dart';
-import 'package:wear_plus/wear_plus.dart';
+
+import '../utils/watch_layout.dart';
 
 /// 圆屏安全区域 — 自动处理圆屏裁切 + 系统状态栏
 ///
@@ -34,10 +35,8 @@ class RoundSafeArea extends StatelessWidget {
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
     final systemPadding = MediaQuery.of(context).padding;
-    bool isRound = false;
-    try {
-      isRound = WatchShape.of(context) == WearShape.round;
-    } catch (_) {}
+    // 统一走 WatchLayout（尊重设置页的手动指定），不再直接检测
+    final isRound = WatchLayout.of(context).isRound;
 
     if (!isRound) {
       return Padding(

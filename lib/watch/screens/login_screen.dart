@@ -8,7 +8,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:wearable_rotary/wearable_rotary.dart';
+import '../utils/rotary_input.dart';
 
 import '../../providers/auth_provider.dart';
 import '../../services/auth_service.dart';
@@ -49,19 +49,21 @@ class _WatchFlowPageState extends State<WatchFlowPage> {
     _rotary = rotaryEvents.listen((event) {
       if (!mounted ||
           !widget.active ||
-          ModalRoute.of(context)?.isCurrent != true ||
           !_scroll.hasClients ||
-          !_scroll.position.hasContentDimensions) {
+          !_scroll.position.hasContentDimensions ||
+          (ModalRoute.of(context)?.isCurrent == false)) {
         return;
       }
-      final pos = _scroll.position;
-      final step = pos.viewportDimension * .25;
-      final offset =
-          pos.pixels +
-          (event.direction == RotaryDirection.clockwise ? step : -step);
-      _scroll.jumpTo(
-        offset.clamp(pos.minScrollExtent, pos.maxScrollExtent).toDouble(),
-      );
+      try {
+        final pos = _scroll.position;
+        final step = pos.viewportDimension * .25;
+        final offset =
+            pos.pixels +
+            (event.direction == RotaryDirection.clockwise ? step : -step);
+        _scroll.jumpTo(
+          offset.clamp(pos.minScrollExtent, pos.maxScrollExtent).toDouble(),
+        );
+      } catch (_) {}
     }, onError: (Object _) {});
   }
 
