@@ -28,9 +28,7 @@ if (keystorePropertiesFile.exists()) {
 android {
     namespace "com.mjiutang.ngskg"
     compileSdk 36
-    // 沙箱本地已装 NDK 26.1；原值 28.2.13676358 需额外下载 1GB+。
-    // 16KB 页对齐仅 Wear OS 6 / Android 15+ 需要，目标设备（Android 11）不受影响
-    ndkVersion "26.1.10909125"
+    ndkVersion "28.2.13676358"
 
     compileOptions {
         coreLibraryDesugaringEnabled true
