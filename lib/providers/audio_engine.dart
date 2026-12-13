@@ -20,6 +20,7 @@ class AudioEngine {
   Future<void> _stopping = Future.value();
   bool _sourceLoaded = false;
   bool _hasActivePlayback = false;
+  bool _pauseAfterLoading = false;
   bool _switchingQuality = false;
   String? _resolvedVariantHash;
   int qualityLevel = 0;
@@ -362,7 +363,11 @@ class AudioEngine {
   }
 
   void _startPlayback(int version, {bool fadeIn = false}) {
-    if (version != _playRequestVersion || !_sourceLoaded) return;
+    if (version != _playRequestVersion ||
+        !_sourceLoaded ||
+        _pauseAfterLoading) {
+      return;
+    }
     _hasActivePlayback = true;
     if (fadeIn && crossfadeMs > 0) _startFadeIn();
     unawaited(
@@ -383,7 +388,10 @@ class AudioEngine {
     unawaited(_player.pause().catchError((Object _) {}));
   }
 
-  void resume() => _startPlayback(_playRequestVersion);
+  void resume() {
+    _pauseAfterLoading = false;
+    _startPlayback(_playRequestVersion);
+  }
 
   Future<bool> switchQuality(
     Song song,
@@ -453,6 +461,7 @@ class AudioEngine {
   void resetForNewSong({bool loading = true}) {
     _playRequestVersion++;
     _hasActivePlayback = false;
+    _pauseAfterLoading = false;
     _sourceLoaded = false;
     _resolvedVariantHash = null;
     _switchingQuality = false;
@@ -485,6 +494,7 @@ class AudioEngine {
 
   Future<void> pause() async {
     _hasActivePlayback = false;
+    _pauseAfterLoading = true;
     await _player.pause();
   }
 

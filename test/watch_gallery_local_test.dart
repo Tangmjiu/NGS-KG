@@ -39,6 +39,8 @@ import 'package:ngskg_plus/watch/screens/queue_screen.dart';
 import 'package:ngskg_plus/watch/screens/rank_list_screen.dart';
 import 'package:ngskg_plus/watch/screens/search_screen.dart';
 import 'package:ngskg_plus/watch/screens/settings_screen.dart';
+import 'package:ngskg_plus/watch/screens/sleep_timer_screen.dart';
+import 'package:ngskg_plus/providers/audio_settings_provider.dart';
 import 'package:ngskg_plus/watch/theme/watch_theme.dart';
 import 'package:ngskg_plus/watch/theme/watch_theme_provider.dart';
 import 'package:ngskg_plus/watch/widgets/mini_player.dart';
@@ -258,8 +260,18 @@ void main() {
       }
       await g.shot('hub-me-sign-in', find.text('登录'));
       await g.tap(find.text('Wi-Fi 音质'));
-      await g.shot('quality-picker', find.text('标准'));
+      await g.shot('wifi-quality', find.text('Wi-Fi 音质'));
+      final settings = Provider.of<AudioSettingsProvider>(
+        g.tester.element(find.byType(WatchWifiQualityScreen)),
+        listen: false,
+      ) as GalleryQuality;
+      settings.failWifiSave = true;
       await g.tap(find.text('标准'));
+      expect(find.text('保存失败，点此重试'), findsOneWidget);
+      expect(settings.wifiQuality, '320');
+      settings.failWifiSave = false;
+      await g.tap(find.text('标准'));
+      expect(settings.wifiQuality, '128');
       expect(find.byType(MeHubPage), findsOneWidget);
     });
 
@@ -448,9 +460,17 @@ void main() {
 
     scenario('搜索防抖、等待、空结果、错误与播放', (g) async {
       await g.open(const WatchSearchScreen());
-      await g.shot('search', find.byType(TextField));
+      final input = find.byType(TextField);
+      expect(g.tester.widget<TextField>(input).focusNode!.hasFocus, isFalse);
+      await g.shot('search', find.text('热搜'));
+      expect(find.text('星光').hitTestable(), findsOneWidget);
+      expect(find.text('微风').hitTestable(), findsOneWidget);
+      await g.tap(find.text('微风'));
+      expect(g.data.music.searches, ['微风']);
+
       Future<void> search(String term) async {
-        await g.tester.enterText(find.byType(TextField), term);
+        await g.tester.enterText(input, term);
+        await g.tester.testTextInput.receiveAction(TextInputAction.search);
         await g.frames();
       }
 
@@ -462,10 +482,26 @@ void main() {
       await g.shot('search-empty', find.text('没找到这首歌'));
       await search('断线');
       await g.shot('search-error', find.text('重试'));
-      await search('小夜');
+      await g.tester.enterText(input, '夜');
+      await g.frames();
+      expect(g.data.music.searches, ['微风', '等待', '断线']);
+      await g.shot('search-suggestions', find.text('小夜'));
+      await g.tap(find.text('小夜'));
+      expect(g.data.music.searches.last, '小夜');
       await g.shot('search-results', find.text(gallerySongs.first.name));
       await g.tap(find.text(gallerySongs.first.name));
       expect(g.data.player.playlist.length, 2);
+    });
+
+    scenario('睡眠定时的档位、倒计时和取消', (g) async {
+      await g.open(const WatchSleepTimerScreen());
+      await g.shot('sleep-timer-presets', find.text('30 分钟'));
+      await g.tap(find.text('30 分钟'));
+      expect(g.data.player.sleepTimerDuration, const Duration(minutes: 30));
+      await g.shot('sleep-timer-active', find.text('取消定时'));
+      await g.tap(find.text('取消定时'));
+      expect(g.data.player.sleepTimerDuration, isNull);
+      expect(find.text('30 分钟'), findsOneWidget);
     });
 
     scenario('私人 FM 队列与换歌', (g) async {

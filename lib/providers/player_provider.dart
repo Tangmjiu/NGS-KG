@@ -269,19 +269,15 @@ class PlayerProvider extends ChangeNotifier
       onHide: () {
         if (currentSong != null) unawaited(_savePlaybackState());
       },
+      onResume: checkSleepTimer,
     );
 
     _onPositionChanged = () {
+      checkSleepTimer();
       if (!_engine.hasLoadedSource || _engine.isLoading.value) return;
       _position = _engine.position.value;
       _lyricController.setProgress(_position);
       notifyListeners();
-      if (sleepTimerRemaining != null && sleepTimerRemaining!.inSeconds <= 0) {
-        _engine.pause();
-        _isPlaying = false;
-        cancelSleepTimer();
-        notifyListeners();
-      }
       // 通知更新策略：
       // - 歌词行切换时 → 即时更新（锁屏歌词不卡顿）
       // - 仅位置变化 → 每 10 秒节流（用于蓝牙 A2DP 进度同步）
@@ -1407,8 +1403,17 @@ class PlayerProvider extends ChangeNotifier
 
   @override
   void onSleepTimerExpired() {
-    _engine.pause();
-    _isPlaying = false;
+    if (currentSong == null) return;
+    // Invalidate a pending FM refill so it cannot start the next song.
+    if (_queue.isLoadingMore && !isLoading) _playIntentVersion++;
+    unawaited(
+      _engine.pause().catchError((Object error) {
+        Log.w(
+          'player_provider',
+          'sleep timer pause failed (${error.runtimeType})',
+        );
+      }),
+    );
   }
 
   double get volume => _engine.volume;

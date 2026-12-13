@@ -4,42 +4,51 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 mixin SleepTimerMixin on ChangeNotifier {
   Timer? _sleepTimer;
-  Duration? _sleepTimerRemaining;
+  DateTime? _sleepTimerDeadline;
+  Duration? _sleepTimerDuration;
 
-  Duration? get sleepTimerRemaining => _sleepTimerRemaining;
+  Duration? get sleepTimerDuration => _sleepTimerDuration;
+
+  Duration? get sleepTimerRemaining {
+    final remaining = _sleepTimerDeadline?.difference(DateTime.now());
+    return remaining?.isNegative == true ? Duration.zero : remaining;
+  }
 
   void setSleepTimer(Duration duration) {
+    if (duration <= Duration.zero) {
+      cancelSleepTimer();
+      return;
+    }
     _sleepTimer?.cancel();
-    _sleepTimerRemaining = duration;
-    _sleepTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_sleepTimerRemaining != null) {
-        _sleepTimerRemaining =
-            _sleepTimerRemaining! - const Duration(seconds: 1);
-        notifyListeners();
-        _checkSleepTimer();
-      }
-    });
+    _sleepTimerDuration = duration;
+    _sleepTimerDeadline = DateTime.now().add(duration);
+    _sleepTimer = Timer(duration, _expireSleepTimer);
     notifyListeners();
   }
 
   void cancelSleepTimer() {
-    _sleepTimer?.cancel();
-    _sleepTimerRemaining = null;
+    if (_sleepTimerDeadline == null) return;
+    disposeSleepTimer();
     notifyListeners();
   }
 
   void disposeSleepTimer() {
     _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepTimerDeadline = null;
+    _sleepTimerDuration = null;
   }
 
-  void _checkSleepTimer() {
-    if (_sleepTimerRemaining != null &&
-        _sleepTimerRemaining!.inSeconds <= 0) {
-      onSleepTimerExpired();
-      _sleepTimer?.cancel();
-      _sleepTimerRemaining = null;
-      notifyListeners();
-    }
+  /// Recheck when the UI resumes or an audio event is delivered after sleep.
+  void checkSleepTimer() {
+    if (sleepTimerRemaining == Duration.zero) _expireSleepTimer();
+  }
+
+  void _expireSleepTimer() {
+    if (_sleepTimerDeadline == null) return;
+    disposeSleepTimer();
+    onSleepTimerExpired();
+    notifyListeners();
   }
 
   void onSleepTimerExpired();

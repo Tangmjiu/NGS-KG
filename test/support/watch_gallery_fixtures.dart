@@ -16,6 +16,7 @@ import 'package:ngskg_plus/providers/audio_settings_provider.dart';
 import 'package:ngskg_plus/providers/auth_provider.dart';
 import 'package:ngskg_plus/providers/liked_songs_provider.dart';
 import 'package:ngskg_plus/providers/local_music_provider.dart';
+import 'package:ngskg_plus/providers/mixins.dart';
 import 'package:ngskg_plus/providers/player_provider.dart';
 import 'package:ngskg_plus/providers/playlist_provider.dart';
 import 'package:ngskg_plus/services/auth_service.dart';
@@ -32,7 +33,9 @@ const gallerySongs = [
 const galleryPlaylist = Playlist(id: 18, name: '夜跑歌单', trackCount: 3);
 const galleryRank = RankEntry(id: 7, name: '新歌榜');
 
-class GalleryPlayer extends Fake with ChangeNotifier implements PlayerProvider {
+class GalleryPlayer extends Fake
+    with ChangeNotifier, SleepTimerMixin
+    implements PlayerProvider {
   @override
   List<Song> playlist = gallerySongs;
   @override
@@ -98,7 +101,11 @@ class GalleryPlayer extends Fake with ChangeNotifier implements PlayerProvider {
   }
 
   @override
+  void onSleepTimerExpired() => isPlaying = false;
+
+  @override
   void dispose() {
+    disposeSleepTimer();
     lyricController.dispose();
     super.dispose();
   }
@@ -212,6 +219,7 @@ class GalleryQuality extends Fake
     implements AudioSettingsProvider {
   @override
   String wifiQuality = '320';
+  bool failWifiSave = false;
   @override
   String cellularQuality = '128';
   @override
@@ -223,6 +231,7 @@ class GalleryQuality extends Fake
   }
   @override
   Future<void> setWifiQuality(String key) async {
+    if (failWifiSave) throw StateError('保存失败');
     wifiQuality = key;
     notifyListeners();
   }
@@ -244,6 +253,17 @@ class GalleryMusic extends Fake implements MusicService {
   };
 
   Completer<List<Song>>? pendingSearch;
+  final searches = <String>[];
+
+  @override
+  Future<List<Map<String, dynamic>>> getHotSearch() async => const [
+    {'keyword': '星光'},
+    {'keyword': '微风'},
+  ];
+
+  @override
+  Future<List<String>> getSearchSuggest(String keyword) async =>
+      keyword == '夜' ? const ['小夜'] : const [];
   Completer<List<RankEntry>>? pendingRanks;
   Completer<List<Song>>? pendingRankSongs;
   Completer<List<Map<String, dynamic>>>? pendingFm;
@@ -262,6 +282,7 @@ class GalleryMusic extends Fake implements MusicService {
     int offset = 0,
     String type = 'song',
   }) async {
+    searches.add(keyword);
     if (keyword == '等待') return pendingSearch!.future;
     if (keyword == '断线') throw const FormatException('连接中断');
     return gallerySongs

@@ -1,5 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+
 import 'base_repository.dart';
 import '../models/song.dart';
 import '../models/song_mapper.dart';
@@ -32,44 +35,74 @@ class SongRepository extends BaseRepository {
   }
 
   Future<List<String>> getSearchSuggest(String keyword) async {
-    final res = await get('/search/suggest', params: {'keywords': keyword});
-    final raw = res['data'];
-    if (raw is List) {
-      return raw.map((e) {
-        if (e is String) return e;
-        if (e is Map) {
-          final records = e['RecordDatas'] as List<dynamic>?;
-          if (records != null && records.isNotEmpty) {
-            return records[0]['HintInfo'] as String? ?? e.toString();
-          }
-        }
-        return e.toString();
-      }).toList();
+    final res = await _getSearchMetadata(
+      '/search/suggest',
+      params: {'keywords': keyword},
+    );
+    final data = res['data'];
+    if (data is! List) return [];
+
+    final suggestions = <String>{};
+    void add(Object? value) {
+      if (value is! String) return;
+      final hint = value.trim();
+      if (hint.isNotEmpty) suggestions.add(hint);
     }
-    return [];
+
+    for (final group in data) {
+      if (group is String) {
+        add(group);
+      } else if (group is Map) {
+        // 关键词组的 LableName 为空，其他组可能是 MV 或专辑。
+        final label = group['LableName'];
+        if (label is String && label.trim().isNotEmpty) continue;
+        final records = group['RecordDatas'];
+        if (records is! List) continue;
+        for (final record in records) {
+          if (record is Map) add(record['HintInfo']);
+        }
+      }
+    }
+    return suggestions.toList();
   }
 
   Future<List<Map<String, dynamic>>> getHotSearch() async {
-    final res =
-        await cachedGet('/search/hot', ttl: const Duration(minutes: 30));
+    final res = await _getSearchMetadata(
+      '/search/hot',
+      ttl: const Duration(minutes: 30),
+    );
     final data = res['data'];
-    if (data is Map) {
-      final list = data['list'] as List<dynamic>?;
-      if (list != null) {
-        final keywords = <Map<String, dynamic>>[];
-        for (final category in list) {
-          final kwds = (category as Map)['keywords'] as List<dynamic>?;
-          if (kwds != null) {
-            for (final kw in kwds) {
-              keywords.add(Map<String, dynamic>.from(kw as Map));
-            }
-          }
-        }
-        return keywords;
-      }
+    if (data is List) return data.whereType<Map<String, dynamic>>().toList();
+    final categories = data is Map ? data['list'] : null;
+    if (categories is! List) return [];
+    final keywords = <Map<String, dynamic>>[];
+    for (final category in categories) {
+      final terms = category is Map ? category['keywords'] : null;
+      if (terms is List) keywords.addAll(terms.whereType<Map<String, dynamic>>());
     }
-    if (data is List) return data.cast<Map<String, dynamic>>();
-    return [];
+    return keywords;
+  }
+
+  Future<Map<String, dynamic>> _getSearchMetadata(
+    String path, {
+    Map<String, dynamic>? params,
+    Duration? ttl,
+  }) async {
+    // 公开接口无需 Authorization，避免可选请求触发全局会话过期处理。
+    final response = await client.get(
+      path,
+      params: params,
+      options: Options(
+        extra: {
+          'noAuth': true,
+          'silent': true,
+          'noRetry': true,
+          if (ttl != null) 'cache_ttl': ttl,
+        },
+      ),
+    );
+    final data = response.data;
+    return data is Map<String, dynamic> ? data : {};
   }
 
   Future<SongUrl> getSongUrl(int songId,

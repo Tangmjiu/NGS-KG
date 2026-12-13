@@ -24,6 +24,7 @@ import '../widgets/watch_transport_face.dart';
 import 'lyrics_screen.dart';
 import 'login_screen.dart' show WatchFlowPage;
 import 'queue_screen.dart';
+import 'sleep_timer_screen.dart';
 import 'song_comments_screen.dart';
 import 'downloaded_tracks_screen.dart';
 
@@ -239,6 +240,16 @@ class _PlayerOptionsState extends State<_PlayerOptions> {
                     context,
                     MaterialPageRoute<void>(
                       builder: (_) => const WatchQueueScreen(),
+                    ),
+                  ),
+                ),
+                RoundListTile(
+                  title: '睡眠定时',
+                  subtitle: player.sleepTimerDuration == null ? '关闭' : '已开启',
+                  leading: const Icon(Icons.bedtime_outlined),
+                  onTap: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const WatchSleepTimerScreen(),
                     ),
                   ),
                 ),
