@@ -1,6 +1,7 @@
 // Copyright (c) 2025-2026 mjiutang
 // SPDX-License-Identifier: MIT
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
@@ -79,6 +80,15 @@ class DownloadedTrack {
   File _asset(String name) => File(p.join(directory.path, name));
   File get _audio => _asset('audio.$format');
 
+  bool get _hasCompleteAudio {
+    try {
+      final bytes = _record['bytes'];
+      return bytes is int && bytes > 0 && _audio.lengthSync() == bytes;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   Song toSong() => Song(
     id: _record['id'] as int,
     mixSongId: _record['mixSongId'] as int?,
@@ -104,6 +114,8 @@ class DownloadedTrack {
       final file = _asset('lyrics.lrc');
       return file.existsSync() ? file.readAsStringSync() : null;
     } on FileSystemException {
+      return null;
+    } on FormatException {
       return null;
     }
   }
@@ -139,7 +151,7 @@ class DownloadManagerService extends ChangeNotifier {
 
   /// 音频已落盘、正在补封面和歌词。此时没有进度百分比，
   /// 界面应把进度条收起来，只说明还在收尾。
-  bool get isAttaching => _busy && _progress == null && _activeTitle != null;
+  bool get isAttaching => _attaching;
   String? get activeTitle => _activeTitle;
   bool get loading => _loading != null;
   bool get loadFailed => _loadFailed;
@@ -147,6 +159,8 @@ class DownloadManagerService extends ChangeNotifier {
   bool _loadFailed = false;
   bool _loaded = false;
   bool _busy = false;
+  bool _attaching = false;
+  Completer<void>? _operationDone;
   bool _disposed = false;
   double? _progress;
   String? _activeTitle;
@@ -163,6 +177,11 @@ class DownloadManagerService extends ChangeNotifier {
   Future<void> load({bool refresh = false}) {
     if (_loading != null) return _loading!;
     if (_loaded && !refresh) return Future.value();
+    // Refresh after a mutation commits, so an older scan cannot hide a new
+    // download or reintroduce a deleted entry.
+    if (_busy) {
+      return _operationDone!.future.then((_) => load(refresh: refresh));
+    }
     final pending = _scan();
     _loading = pending;
     _notify();
@@ -177,21 +196,8 @@ class DownloadManagerService extends ChangeNotifier {
             !_keyPattern.hasMatch(p.basename(entry.path))) {
           continue;
         }
-        try {
-          final file = File(p.join(entry.path, 'track.json'));
-          if (await file.length() > 64 * 1024) continue;
-          final record = jsonDecode(await file.readAsString());
-          if (record is! Map<String, dynamic> ||
-              !_formats.contains(record['format']) ||
-              !Quality.levels.contains(record['quality'])) {
-            continue;
-          }
-          final track = DownloadedTrack._(entry, record);
-          track.toSong();
-          if (await track._audio.length() == record['bytes']) tracks.add(track);
-        } catch (_) {
-          continue;
-        }
+        final track = await _readTrack(entry);
+        if (track != null) tracks.add(track);
       }
       tracks.sort(
         (a, b) => (b._record['downloadedAt'] as int? ?? 0).compareTo(
@@ -206,6 +212,24 @@ class DownloadManagerService extends ChangeNotifier {
     } finally {
       _loading = null;
       _notify();
+    }
+  }
+
+  Future<DownloadedTrack?> _readTrack(Directory directory) async {
+    try {
+      final file = File(p.join(directory.path, 'track.json'));
+      if (await file.length() > 64 * 1024) return null;
+      final record = jsonDecode(await file.readAsString());
+      if (record is! Map<String, dynamic> ||
+          !_formats.contains(record['format']) ||
+          !Quality.levels.contains(record['quality'])) {
+        return null;
+      }
+      final track = DownloadedTrack._(directory, record);
+      track.toSong();
+      return track._hasCompleteAudio ? track : null;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -236,7 +260,11 @@ class DownloadManagerService extends ChangeNotifier {
     final hash = song.hash?.toLowerCase();
     if (hash == null) return null;
     for (final track in _tracks) {
-      if (track.sourceHash == hash && track.quality == quality) return track;
+      if (track.sourceHash == hash &&
+          track.quality == quality &&
+          track._hasCompleteAudio) {
+        return track;
+      }
     }
     return null;
   }
@@ -275,13 +303,15 @@ class DownloadManagerService extends ChangeNotifier {
 
   Future<DownloadedTrack> save(Song song, DownloadVariant variant) async {
     if (_busy) throw StateError('Download in progress');
+    await load();
+    if (_busy) throw StateError('Download in progress');
     _busy = true;
+    _operationDone = Completer<void>();
     _activeTitle = song.name;
     final token = _cancelToken = CancelToken();
     _notify();
     Directory? staging;
     try {
-      await load();
       final cached = existing(song, variant.quality);
       if (cached != null) return cached;
       final available = await variantsFor(song);
@@ -377,20 +407,28 @@ class DownloadManagerService extends ChangeNotifier {
         p.join(staging.path, 'track.json'),
       ).writeAsString(jsonEncode(record), flush: true);
       final destination = Directory(p.join(root.path, key));
-      if (await destination.exists()) {
-        // 残留孤儿目录（上次中断/校验失败遗留）：清掉重建，
-        // 否则 rename 撞已存在目录会误报"下载失败"。
-        Log.w('download_manager', '清理残留目录 $key');
-        await destination.delete(recursive: true);
+      var track = await _readTrack(destination);
+      if (track == null) {
+        // 新文件校验通过后才替换旧目录（损坏/截断条目不再阻止重新下载）。
+        if (await destination.exists()) {
+          Log.w('download_manager', '清理残留目录 $key');
+          await destination.delete(recursive: true);
+        }
+        track = DownloadedTrack._(
+          await staging.rename(destination.path),
+          record,
+        );
+        staging = null;
       }
-      final track = DownloadedTrack._(
-        await staging.rename(destination.path),
-        record,
-      );
-      staging = null;
-      _tracks = List.unmodifiable([track, ..._tracks]);
+      _tracks = List.unmodifiable([
+        track,
+        ..._tracks.where(
+          (item) => !p.equals(item.directory.path, destination.path),
+        ),
+      ]);
       // 音频已经可用：立刻收掉进度条，封面和歌词在后台补。
       _progress = null;
+      _attaching = true;
       _notify();
       await _attachments(track, token);
       return track;
@@ -407,13 +445,21 @@ class DownloadManagerService extends ChangeNotifier {
   }
 
   Future<void> fillAttachments(DownloadedTrack track) async {
-    if (_busy || !_tracks.contains(track)) return;
+    if (_busy) return;
+    await load();
+    if (_busy) return;
+    final current = _tracks
+        .where((item) => p.equals(item.directory.path, track.directory.path))
+        .firstOrNull;
+    if (current == null) return;
     _busy = true;
-    _activeTitle = track.title;
+    _operationDone = Completer<void>();
+    _attaching = true;
+    _activeTitle = current.title;
     final token = _cancelToken = CancelToken();
     _notify();
     try {
-      await _attachments(track, token);
+      await _attachments(current, token);
     } finally {
       _done();
     }
@@ -421,9 +467,12 @@ class DownloadManagerService extends ChangeNotifier {
 
   void _done() {
     _busy = false;
+    _attaching = false;
     _progress = null;
     _activeTitle = null;
     _cancelToken = null;
+    _operationDone?.complete();
+    _operationDone = null;
     _notify();
   }
 
@@ -516,17 +565,24 @@ class DownloadManagerService extends ChangeNotifier {
   }
 
   Future<void> remove(DownloadedTrack track) async {
-    if (_busy || !_tracks.contains(track)) return;
+    if (_busy) throw StateError('Download in progress');
+    await load();
+    if (_busy) throw StateError('Download in progress');
+    final current = _tracks
+        .where((item) => p.equals(item.directory.path, track.directory.path))
+        .firstOrNull;
+    if (current == null) return;
     _busy = true;
+    _operationDone = Completer<void>();
     _notify();
     try {
       final root = await _root();
-      if (p.dirname(track.directory.path) != root.path ||
-          !_keyPattern.hasMatch(p.basename(track.directory.path))) {
+      if (p.dirname(current.directory.path) != root.path ||
+          !_keyPattern.hasMatch(p.basename(current.directory.path))) {
         throw const FileSystemException('Unexpected download location');
       }
-      await track.directory.delete(recursive: true);
-      _tracks = List.unmodifiable(_tracks.where((item) => item != track));
+      await current.directory.delete(recursive: true);
+      _tracks = List.unmodifiable(_tracks.where((item) => item != current));
     } finally {
       _done();
     }

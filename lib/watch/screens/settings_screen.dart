@@ -262,7 +262,7 @@ class WatchListenWhileDownloadQualityScreen extends StatelessWidget {
   );
 }
 
-class _QualitySettingsPage extends StatelessWidget {
+class _QualitySettingsPage extends StatefulWidget {
   const _QualitySettingsPage({
     required this.title,
     required this.current,
@@ -274,24 +274,56 @@ class _QualitySettingsPage extends StatelessWidget {
   final Future<void> Function(AudioSettingsProvider, String) save;
 
   @override
+  State<_QualitySettingsPage> createState() => _QualitySettingsPageState();
+}
+
+class _QualitySettingsPageState extends State<_QualitySettingsPage> {
+  String? _saving;
+  String? _failedLevel;
+
+  Future<void> _select(AudioSettingsProvider settings, String level) async {
+    if (_saving != null || ModalRoute.of(context)?.isCurrent != true) return;
+    setState(() {
+      _saving = level;
+      _failedLevel = null;
+    });
+    try {
+      await widget.save(settings, level);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _saving = null;
+          _failedLevel = level;
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _saving = null);
+    if (ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final settings = context.watch<AudioSettingsProvider>();
-    final selected = current(settings);
+    final selected = widget.current(settings);
     return WatchFlowPage(
-      title: title,
+      title: widget.title,
       children: [
         for (final level in Quality.levels)
           RoundListTile(
             title: Quality.label(level),
+            subtitle: _failedLevel == level ? '保存失败，点此重试' : null,
             selected: level == selected,
-            trailing: level == selected
+            trailing: _saving == level
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : level == selected
                 ? const Icon(Icons.check_rounded)
                 : null,
-            onTap: () async {
-              if (ModalRoute.of(context)?.isCurrent != true) return;
-              Navigator.pop(context);
-              await save(settings, level);
-            },
+            onTap: _saving == null ? () => _select(settings, level) : null,
           ),
       ],
     );

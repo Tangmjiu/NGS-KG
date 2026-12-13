@@ -54,6 +54,8 @@ class _Player extends Fake with ChangeNotifier implements PlayerProvider {
   @override
   double currentSpeed = 1;
   @override
+  Duration? get sleepTimerDuration => null;
+  @override
   String get resolvedQualityLabel => resolvedQuality == '320' ? 'HQ' : '标准';
   @override
   String resolvedQuality = '128';

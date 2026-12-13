@@ -7,30 +7,37 @@ enum SleepTimerMode { off, timed, afterSong, afterPlaylist }
 
 mixin SleepTimerMixin on ChangeNotifier {
   Timer? _sleepTimer;
-  Duration? _sleepTimerRemaining;
-  Duration? _sleepTimerTotal;
+  DateTime? _sleepTimerDeadline;
+  Duration? _sleepTimerDuration;
   SleepTimerMode _sleepMode = SleepTimerMode.off;
 
-  Duration? get sleepTimerRemaining => _sleepTimerRemaining;
+  /// 倒计时总时长（afterSong/afterPlaylist 无倒计时则为 null）
+  Duration? get sleepTimerDuration => _sleepTimerDuration;
 
-  /// 倒计时总时长（UI 高亮所选档位用）
-  Duration? get sleepTimerTotal => _sleepTimerTotal;
+  /// 与 [sleepTimerDuration] 同值，兼容本地 UI 档位高亮
+  Duration? get sleepTimerTotal => _sleepTimerDuration;
 
   SleepTimerMode get sleepMode => _sleepMode;
 
+  /// 任一模式激活中
+  bool get hasSleepTimer => _sleepMode != SleepTimerMode.off;
+
+  Duration? get sleepTimerRemaining {
+    if (_sleepMode != SleepTimerMode.timed) return null;
+    final remaining = _sleepTimerDeadline?.difference(DateTime.now());
+    return remaining?.isNegative == true ? Duration.zero : remaining;
+  }
+
   void setSleepTimer(Duration duration) {
+    if (duration <= Duration.zero) {
+      cancelSleepTimer();
+      return;
+    }
     _sleepTimer?.cancel();
-    _sleepTimerRemaining = duration;
-    _sleepTimerTotal = duration;
+    _sleepTimerDuration = duration;
+    _sleepTimerDeadline = DateTime.now().add(duration);
     _sleepMode = SleepTimerMode.timed;
-    _sleepTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_sleepTimerRemaining != null) {
-        _sleepTimerRemaining =
-            _sleepTimerRemaining! - const Duration(seconds: 1);
-        notifyListeners();
-        _checkSleepTimer();
-      }
-    });
+    _sleepTimer = Timer(duration, _expireSleepTimer);
     notifyListeners();
   }
 
@@ -38,8 +45,8 @@ mixin SleepTimerMixin on ChangeNotifier {
   void setSleepAfterSong() {
     _sleepTimer?.cancel();
     _sleepTimer = null;
-    _sleepTimerRemaining = null;
-    _sleepTimerTotal = null;
+    _sleepTimerDeadline = null;
+    _sleepTimerDuration = null;
     _sleepMode = SleepTimerMode.afterSong;
     notifyListeners();
   }
@@ -48,37 +55,36 @@ mixin SleepTimerMixin on ChangeNotifier {
   void setSleepAfterPlaylist() {
     _sleepTimer?.cancel();
     _sleepTimer = null;
-    _sleepTimerRemaining = null;
-    _sleepTimerTotal = null;
+    _sleepTimerDeadline = null;
+    _sleepTimerDuration = null;
     _sleepMode = SleepTimerMode.afterPlaylist;
     notifyListeners();
   }
 
   void cancelSleepTimer() {
-    _sleepTimer?.cancel();
-    _sleepTimer = null;
-    _sleepTimerRemaining = null;
-    _sleepTimerTotal = null;
-    _sleepMode = SleepTimerMode.off;
+    if (_sleepMode == SleepTimerMode.off) return;
+    disposeSleepTimer();
     notifyListeners();
   }
 
   void disposeSleepTimer() {
     _sleepTimer?.cancel();
     _sleepTimer = null;
+    _sleepTimerDeadline = null;
+    _sleepTimerDuration = null;
+    _sleepMode = SleepTimerMode.off;
   }
 
-  void _checkSleepTimer() {
-    if (_sleepTimerRemaining != null &&
-        _sleepTimerRemaining!.inSeconds <= 0) {
-      onSleepTimerExpired();
-      _sleepTimer?.cancel();
-      _sleepTimer = null;
-      _sleepTimerRemaining = null;
-      _sleepTimerTotal = null;
-      _sleepMode = SleepTimerMode.off;
-      notifyListeners();
-    }
+  /// Recheck when the UI resumes or an audio event is delivered after sleep.
+  void checkSleepTimer() {
+    if (sleepTimerRemaining == Duration.zero) _expireSleepTimer();
+  }
+
+  void _expireSleepTimer() {
+    if (_sleepTimerDeadline == null) return;
+    disposeSleepTimer();
+    onSleepTimerExpired();
+    notifyListeners();
   }
 
   /// 倒计时归零时回调（宿主负责暂停播放）

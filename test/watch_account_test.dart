@@ -11,6 +11,7 @@ import 'package:ngskg_plus/providers/auth_provider.dart';
 import 'package:ngskg_plus/services/api_client.dart';
 import 'package:ngskg_plus/services/api_exception.dart';
 import 'package:ngskg_plus/services/auth_service.dart';
+import 'package:ngskg_plus/services/music_service.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -35,6 +36,17 @@ class _Adapter implements HttpClientAdapter {
 
   @override
   void close({bool force = false}) {}
+}
+
+class _MembershipMusic extends Fake implements MusicService {
+  final requests = <Completer<ConceptVipSnapshot>>[];
+
+  @override
+  Future<ConceptVipSnapshot> getConceptVip() {
+    final response = Completer<ConceptVipSnapshot>();
+    requests.add(response);
+    return response.future;
+  }
 }
 
 ResponseBody _json(int status, Object body) => ResponseBody.fromString(
@@ -193,6 +205,106 @@ void main() {
         throwsA(isA<RequestOutcomeUnknownException>()),
       );
       expect(calls, 1);
+    });
+  });
+
+  group('会员权益刷新等待', () {
+    late Directory directory;
+    late PathProviderPlatform originalDocuments;
+    late _MembershipMusic music;
+    late AuthProvider provider;
+    const firstUser = User(userId: 41, token: 'first-session');
+    const nextUser = User(userId: 42, token: 'next-session');
+    const firstMembership = ConceptVipSnapshot(
+      entitlements: [ConceptVip(productType: 'svip', isVip: true)],
+    );
+    const nextMembership = ConceptVipSnapshot(
+      entitlements: [ConceptVip(productType: 'tvip', isVip: true)],
+    );
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      ApiClient.clearAuth();
+      directory = await Directory.systemTemp.createTemp('watch-membership-');
+      originalDocuments = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _Documents(directory);
+      music = _MembershipMusic();
+      provider = AuthProvider(AuthService(), musicService: music);
+      await provider.ready;
+    });
+
+    tearDown(() async {
+      provider.dispose();
+      await provider.persistenceSettled;
+      PathProviderPlatform.instance = originalDocuments;
+      ApiClient.clearAuth();
+      await directory.delete(recursive: true);
+    });
+
+    test('同会话共享刷新 Future，后续调用等待首次请求完成', () async {
+      await provider.loginWithQr(firstUser);
+      final first = provider.refreshMembership();
+      final second = provider.refreshMembership();
+      expect(identical(first, second), isTrue);
+      expect(music.requests, hasLength(1));
+      var completed = false;
+      unawaited(second.then((_) => completed = true));
+      await Future<void>.value();
+      expect(completed, isFalse);
+      expect(provider.membershipLoading, isTrue);
+      expect(provider.conceptVipSnapshot, isNull);
+
+      music.requests.single.complete(firstMembership);
+      await Future.wait([first, second]);
+      expect(completed, isTrue);
+      expect(provider.conceptVipSnapshot, same(firstMembership));
+      expect(provider.membershipLoading, isFalse);
+      expect(provider.membershipFailed, isFalse);
+    });
+
+    for (final firstCompletesEarly in [true, false]) {
+      test('切换账号后旧会话${firstCompletesEarly ? '先' : '后'}返回不污染新会话', () async {
+        await provider.loginWithQr(firstUser);
+        final oldRefresh = provider.refreshMembership();
+        final oldGeneration = provider.sessionGeneration;
+        await provider.loginWithQr(nextUser);
+        final newRefresh = provider.refreshMembership();
+        expect(provider.sessionGeneration, isNot(oldGeneration));
+        expect(identical(oldRefresh, newRefresh), isFalse);
+        expect(music.requests, hasLength(2));
+
+        if (firstCompletesEarly) {
+          music.requests.first.complete(firstMembership);
+          await oldRefresh;
+          expect(provider.conceptVipSnapshot, isNull);
+          expect(provider.membershipLoading, isTrue);
+          expect(provider.refreshMembership(), same(newRefresh));
+        }
+        music.requests.last.complete(nextMembership);
+        await newRefresh;
+        if (!firstCompletesEarly) {
+          music.requests.first.complete(firstMembership);
+          await oldRefresh;
+        }
+        expect(provider.user, nextUser);
+        expect(provider.conceptVipSnapshot, same(nextMembership));
+        expect(provider.membershipLoading, isFalse);
+        expect(provider.membershipFailed, isFalse);
+      });
+    }
+
+    test('登出后旧会话请求失败也不恢复会员状态', () async {
+      await provider.loginWithQr(firstUser);
+      final refresh = provider.refreshMembership();
+      provider.logout();
+      music.requests.single.completeError(StateError('旧会话失效'));
+      await refresh;
+      expect(provider.isLoggedIn, isFalse);
+      expect(provider.conceptVipSnapshot, isNull);
+      expect(provider.membershipLoading, isFalse);
+      expect(provider.membershipFailed, isFalse);
+      await provider.refreshMembership();
+      expect(music.requests, hasLength(1));
     });
   });
 

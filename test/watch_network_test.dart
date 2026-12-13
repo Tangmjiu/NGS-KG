@@ -156,6 +156,26 @@ void main() {
       expect(player.playRequests, 1);
     });
 
+    test('pause during loading keeps the resolved source paused', () async {
+      final response = Completer<SongUrl>();
+      final requested = Completer<void>();
+      music.urlFor = (_, _) {
+        requested.complete();
+        return response.future;
+      };
+      engine.resetForNewSong();
+      final playback = engine.play(_online);
+      await requested.future;
+      await engine.pause();
+      response.complete(
+        const SongUrl(id: 1, url: 'https://example.invalid/1.mp3'),
+      );
+      expect(await playback, isTrue);
+      expect(player.playRequests, 0);
+      engine.resume();
+      expect(player.playRequests, 1);
+    });
+
     test('plays local URIs directly and skips the online API', () async {
       for (final path in [
         'content://media/external/audio/media/3',
@@ -282,6 +302,16 @@ void main() {
     await restored.playSong(track);
     expect(second.initialPositions, [position]);
     expect(restored.position, position);
+
+    restored.setSleepTimer(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 1));
+    expect(restored.isPlaying, isTrue);
+    await tester.pump(const Duration(seconds: 1));
+    expect(restored.sleepTimerRemaining, isNull);
+    expect(restored.isPlaying, isFalse);
+    await restored.togglePlayPause();
+    expect(restored.isPlaying, isTrue);
+    expect(second.sources, ['file:///music/local.mp3']);
   });
 
   test('播放缓存跨音源复用，缺口从已缓存字节之后请求', () async {

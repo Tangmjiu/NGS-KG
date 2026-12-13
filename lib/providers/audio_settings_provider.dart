@@ -74,17 +74,21 @@ class AudioSettingsProvider extends ChangeNotifier {
   // ─── Setters（自动持久化） ───
 
   Future<void> setWifiQuality(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setString(_keyWifi, key)) {
+      throw StateError('Could not save Wi-Fi quality');
+    }
     _wifiQuality = key;
     notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyWifi, key);
   }
 
   Future<void> setCellularQuality(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setString(_keyCellular, key)) {
+      throw StateError('Could not save cellular quality');
+    }
     _cellularQuality = key;
     notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyCellular, key);
   }
 
   Future<void> setDownloadQuality(String key) async {

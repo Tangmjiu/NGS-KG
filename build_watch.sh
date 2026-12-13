@@ -2,7 +2,7 @@
 # watch 分支（作者官方手表版）32 位签名构建脚本
 # 目标设备：OPPO Watch X3 等 armeabi-v7a 用户态手表
 set -euo pipefail
-cd /workspace/NGS-KG-watch
+cd "$(dirname "$0")"
 
 export PATH=/opt/flutter/bin:$PATH
 export FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn
