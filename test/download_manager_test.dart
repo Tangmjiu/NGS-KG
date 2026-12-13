@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -52,13 +53,19 @@ Map<String, dynamic> _privilegeFixture() {
 }
 
 class _Music extends Fake implements MusicService {
+  Completer<SongUrl>? pendingUrl;
+  final urlRequested = Completer<void>();
+
   @override
   Future<Map<String, dynamic>> getPrivilegeLite(String hash) async =>
       _privilegeFixture();
 
   @override
-  Future<SongUrl> getSongUrl(int id, {String? hash, String? quality}) async =>
-      SongUrl(id: id, url: 'https://media.example/track.mp3');
+  Future<SongUrl> getSongUrl(int id, {String? hash, String? quality}) async {
+    if (!urlRequested.isCompleted) urlRequested.complete();
+    return pendingUrl?.future ??
+        SongUrl(id: id, url: 'https://media.example/track.mp3');
+  }
 
   @override
   Future<Map<String, dynamic>> searchLyricByHash(
@@ -185,6 +192,147 @@ void main() {
     expect(manager.isBusy, isFalse);
     expect(manager.progress, isNull);
     expect(manager.activeTitle, isNull);
+  });
+
+  test('解析下载地址时不误报为保存封面和歌词', () async {
+    final root = await Directory.systemTemp.createTemp('watch-download-phase-');
+    addTearDown(() => root.delete(recursive: true));
+    final music = _Music()..pendingUrl = Completer<SongUrl>();
+    final manager = DownloadManagerService(
+      music,
+      documents: () async => root,
+      media: Dio()..httpClientAdapter = _MediaAdapter(),
+    );
+    addTearDown(manager.dispose);
+    final variant = (await manager.variantsFor(_song)).last;
+    final phases = <bool>[];
+    manager.addListener(() {
+      if (manager.isBusy && manager.tracks.isEmpty) {
+        phases.add(manager.isAttaching);
+      }
+    });
+    final saving = manager.save(_song, variant);
+    music.pendingUrl!.complete(
+      const SongUrl(id: 123, url: 'https://media.example/track.mp3'),
+    );
+    await saving;
+    expect(phases, isNotEmpty);
+    expect(phases, everyElement(isFalse));
+  });
+
+  test('损坏下载扫描后可以重新下载同一音质', () async {
+    final root = await Directory.systemTemp.createTemp(
+      'watch-download-repair-',
+    );
+    addTearDown(() => root.delete(recursive: true));
+    final manager = DownloadManagerService(
+      _Music(),
+      documents: () async => root,
+      media: Dio()..httpClientAdapter = _MediaAdapter(),
+    );
+    addTearDown(manager.dispose);
+    final variant = (await manager.variantsFor(_song)).last;
+    final old = await manager.save(_song, variant);
+    await File(old.toSong().filePath!).writeAsBytes(_audioBytes.sublist(0, 8));
+    await manager.load(refresh: true);
+    expect(manager.tracks, isEmpty);
+    final repaired = await manager.save(_song, variant);
+    expect(await File(repaired.toSong().filePath!).readAsBytes(), _audioBytes);
+    expect(manager.tracks, hasLength(1));
+  });
+
+  test('刷新下载列表后旧详情仍能补封面歌词并删除下载', () async {
+    final root = await Directory.systemTemp.createTemp(
+      'watch-download-refresh-',
+    );
+    addTearDown(() => root.delete(recursive: true));
+    final manager = DownloadManagerService(
+      _Music(),
+      documents: () async => root,
+      media: Dio()..httpClientAdapter = _MediaAdapter(),
+    );
+    addTearDown(manager.dispose);
+    final variant = (await manager.variantsFor(_song)).last;
+    final old = await manager.save(_song, variant);
+    await File('${old.directory.path}/cover.img').delete();
+    await File('${old.directory.path}/lyrics.lrc').delete();
+    await manager.load(refresh: true);
+    expect(identical(old, manager.tracks.single), isFalse);
+    await manager.fillAttachments(old);
+    expect(manager.tracks.single.hasCover, isTrue);
+    expect(manager.tracks.single.hasLyrics, isTrue);
+    await manager.remove(old);
+    expect(manager.tracks, isEmpty);
+    expect(await old.directory.exists(), isFalse);
+  });
+
+  test('下载过程中刷新会等待文件提交完成', () async {
+    final root = await Directory.systemTemp.createTemp('watch-download-scan-');
+    addTearDown(() => root.delete(recursive: true));
+    var documentReads = 0;
+    final music = _Music()..pendingUrl = Completer<SongUrl>();
+    final manager = DownloadManagerService(
+      music,
+      documents: () async {
+        documentReads++;
+        return root;
+      },
+      media: Dio()..httpClientAdapter = _MediaAdapter(),
+    );
+    addTearDown(manager.dispose);
+    final variant = (await manager.variantsFor(_song)).last;
+    final saving = manager.save(_song, variant);
+    await music.urlRequested.future;
+    final readsBeforeRefresh = documentReads;
+    final refreshing = manager.load(refresh: true);
+    final readsWhenRefreshStarted = documentReads;
+    music.pendingUrl!.complete(
+      const SongUrl(id: 123, url: 'https://media.example/track.mp3'),
+    );
+    await saving;
+    await refreshing;
+    expect(readsWhenRefreshStarted, readsBeforeRefresh);
+    expect(manager.tracks, hasLength(1));
+    expect(manager.loading, isFalse);
+  });
+
+  test('文件损坏后不继续标为已下载且可直接修复', () async {
+    final root = await Directory.systemTemp.createTemp(
+      'watch-download-repair-',
+    );
+    addTearDown(() => root.delete(recursive: true));
+    final manager = DownloadManagerService(
+      _Music(),
+      documents: () async => root,
+      media: Dio()..httpClientAdapter = _MediaAdapter(),
+    );
+    addTearDown(manager.dispose);
+    final variant = (await manager.variantsFor(_song)).last;
+    final old = await manager.save(_song, variant);
+    await File(old.toSong().filePath!).delete();
+    expect(manager.existing(_song, variant.quality), isNull);
+    final repaired = await manager.save(_song, variant);
+    expect(await File(repaired.toSong().filePath!).readAsBytes(), _audioBytes);
+    expect(manager.tracks, hasLength(1));
+  });
+
+  test('坏编码歌词不使有效下载从列表消失', () async {
+    final root = await Directory.systemTemp.createTemp(
+      'watch-download-lyrics-',
+    );
+    addTearDown(() => root.delete(recursive: true));
+    final manager = DownloadManagerService(
+      _Music(),
+      documents: () async => root,
+      media: Dio()..httpClientAdapter = _MediaAdapter(),
+    );
+    addTearDown(manager.dispose);
+    final variant = (await manager.variantsFor(_song)).last;
+    final saved = await manager.save(_song, variant);
+    await File('${saved.directory.path}/lyrics.lrc').writeAsBytes([0xff, 0xfe]);
+    await manager.load(refresh: true);
+    expect(manager.tracks, hasLength(1));
+    expect(manager.tracks.single.toSong().lyrics, isNull);
   });
 
   test('音质文件校验不符时不会加入已下载', () async {

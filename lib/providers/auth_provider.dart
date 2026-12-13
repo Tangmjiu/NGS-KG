@@ -36,6 +36,7 @@ class AuthProvider extends ChangeNotifier {
   bool _membershipLoading = false;
   bool _membershipFailed = false;
   int? _membershipGeneration;
+  Future<void>? _membershipRefresh;
   String? _errorMessage;
 
   User? get user => _user;
@@ -82,34 +83,38 @@ class AuthProvider extends ChangeNotifier {
   bool get membershipLoading => _membershipLoading;
   bool get membershipFailed => _membershipFailed;
 
-  Future<void> refreshMembership() async {
+  Future<void> refreshMembership() {
     final service = musicService;
     final user = _user;
     final generation = _generation;
-    if (service == null ||
-        user == null ||
-        generation == null ||
-        _disposed ||
-        _membershipLoading) {
-      return;
+    if (service == null || user == null || generation == null || _disposed) {
+      return Future<void>.value();
     }
+    final pending = _membershipRefresh;
+    if (pending != null) return pending;
     _membershipLoading = true;
     _membershipFailed = false;
-    notifyListeners();
-    try {
-      final snapshot = await service.getConceptVip();
-      if (_disposed || generation != _generation || _user != user) return;
-      _membership = snapshot;
-      _membershipGeneration = generation;
-    } catch (_) {
-      if (_disposed || generation != _generation || _user != user) return;
-      _membershipFailed = true;
-    } finally {
-      if (!_disposed && generation == _generation && _user == user) {
-        _membershipLoading = false;
-        notifyListeners();
+    // Publish the shared Future before notifying listeners, which may also refresh.
+    final refresh = _membershipRefresh = Future<void>.microtask(() async {
+      try {
+        if (_disposed || generation != _generation || _user != user) return;
+        final snapshot = await service.getConceptVip();
+        if (_disposed || generation != _generation || _user != user) return;
+        _membership = snapshot;
+        _membershipGeneration = generation;
+      } catch (_) {
+        if (_disposed || generation != _generation || _user != user) return;
+        _membershipFailed = true;
+      } finally {
+        if (!_disposed && generation == _generation && _user == user) {
+          _membershipRefresh = null;
+          _membershipLoading = false;
+          notifyListeners();
+        }
       }
-    }
+    });
+    notifyListeners();
+    return refresh;
   }
 
   @visibleForTesting
@@ -164,6 +169,7 @@ class AuthProvider extends ChangeNotifier {
     _expirationNotice = null;
     _membership = null;
     _membershipGeneration = null;
+    _membershipRefresh = null;
     _membershipLoading = false;
     _membershipFailed = false;
     unawaited(refreshMembership());
@@ -243,6 +249,7 @@ class AuthProvider extends ChangeNotifier {
     _generation = null;
     _membership = null;
     _membershipGeneration = null;
+    _membershipRefresh = null;
     _membershipLoading = false;
     _membershipFailed = false;
     _errorMessage = null;
@@ -264,6 +271,7 @@ class AuthProvider extends ChangeNotifier {
     _generation = null;
     _membership = null;
     _membershipGeneration = null;
+    _membershipRefresh = null;
     _membershipLoading = false;
     _membershipFailed = false;
     _expirationNotice = null;
