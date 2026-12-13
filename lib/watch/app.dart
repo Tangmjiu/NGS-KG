@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:wear_plus/wear_plus.dart';
+import 'utils/gesture_config.dart';
 import 'utils/rotary_input.dart';
 
 import '../providers/audio_settings_provider.dart';
@@ -146,9 +147,14 @@ class _WatchHomeState extends State<WatchHome> {
   void initState() {
     super.initState();
     _rotarySub = rotaryEvents.listen((event) {
-      if (!mounted || _ambient || (ModalRoute.of(context)?.isCurrent == false)) {
-        return;
-      }
+      if (!mounted || _ambient) return;
+      // 平台守卫：Wear OS 严格（路由非当前 / TickerMode 停用即不响应），
+      // AOSP 定制手表宽松（TickerMode 可能误报，ModalRoute null 视为可见）。
+      final visible = GestureConfig.instance.isWearOs
+          ? (ModalRoute.of(context)?.isCurrent == true &&
+                TickerMode.valuesOf(context).enabled)
+          : ModalRoute.of(context)?.isCurrent != false;
+      if (!visible) return;
       try {
         final scroll = _hubScroll[_currentPage];
         if (!scroll.hasClients || !scroll.position.hasContentDimensions) return;

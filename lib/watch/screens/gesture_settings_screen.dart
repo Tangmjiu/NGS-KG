@@ -42,9 +42,38 @@ class WatchGestureSettingsScreen extends StatelessWidget {
           leading: const Icon(Icons.settings_input_component_rounded),
           onTap: () => _pickCrown(context, config),
         ),
+        RoundListTile(
+          title: '平台模式',
+          subtitle: switch (config.platformMode) {
+            PlatformMode.auto => config.platformDetected
+                ? '自动（检测到 ${config.isWearOs ? "Wear OS" : "AOSP"}）'
+                : '自动（未检测到，按 AOSP）',
+            PlatformMode.wearOs => 'Wear OS（严格守卫）',
+            PlatformMode.aosp => 'AOSP 定制手表（兼容）',
+          },
+          leading: const Icon(Icons.devices_rounded),
+          onTap: () => _pickPlatform(context, config),
+        ),
         const _RotaryDiagnostics(),
       ],
     );
+  }
+
+  Future<void> _pickPlatform(
+    BuildContext context,
+    GestureConfig config,
+  ) async {
+    final value = await _choose<PlatformMode>(
+      context,
+      title: '平台模式',
+      options: const {
+        PlatformMode.auto: '自动检测',
+        PlatformMode.wearOs: 'Wear OS（严格守卫）',
+        PlatformMode.aosp: 'AOSP 定制手表（兼容）',
+      },
+      current: config.platformMode,
+    );
+    if (value != null) await config.setPlatformMode(value);
   }
 
   Future<void> _pickShape(BuildContext context, GestureConfig config) async {
@@ -162,6 +191,11 @@ class _RotaryDiagnosticsState extends State<_RotaryDiagnostics> {
               '· DPR ${mq.devicePixelRatio.toStringAsFixed(2)}',
               style: theme.textTheme.bodySmall,
             ),
+            if (context.watch<GestureConfig>().platformLabel != null)
+              Text(
+                '设备：${context.watch<GestureConfig>().platformLabel}',
+                style: theme.textTheme.bodySmall,
+              ),
           ],
         ),
       ),

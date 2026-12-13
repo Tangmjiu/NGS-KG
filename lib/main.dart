@@ -90,6 +90,8 @@ Future<void> main() async {
   final watchThemeProvider = WatchThemeProvider()..init();
   // 手势/输入配置（屏幕形状、表冠按键映射的手动指定）
   await GestureConfig.instance.load();
+  // 平台检测（Wear OS / AOSP 定制手表），失败静默兜底 AOSP
+  await GestureConfig.instance.detectPlatform();
   final likedSongs = LikedSongsProvider(musicService);
   final authProvider = AuthProvider(
     authService,

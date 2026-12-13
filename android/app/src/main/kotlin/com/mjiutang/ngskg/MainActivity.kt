@@ -191,6 +191,30 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun isPackageInstalled(pkg: String): Boolean = try {
+        packageManager.getPackageInfo(pkg, 0)
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    /// 平台信息：Wear OS = 手表硬件 + (GMS 或 Wear 配套应用)。
+    /// AOSP 定制手表（ColorOS Watch 等）通常无 GMS，据此区分。
+    private fun platformInfo(): Map<String, Any> {
+        val isWatchFeature = packageManager.hasSystemFeature("android.hardware.type.watch")
+        val hasGms = isPackageInstalled("com.google.android.gms")
+        val hasWearApp = isPackageInstalled("com.google.android.wearable.app")
+        return mapOf(
+            "isWatchFeature" to isWatchFeature,
+            "hasGms" to hasGms,
+            "hasWearApp" to hasWearApp,
+            "isWearOs" to (isWatchFeature && (hasGms || hasWearApp)),
+            "manufacturer" to Build.MANUFACTURER,
+            "model" to Build.MODEL,
+            "sdkInt" to Build.VERSION.SDK_INT
+        )
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -201,6 +225,18 @@ class MainActivity : FlutterActivity() {
 
         flutterEngine.plugins.add(LocalAudioMetadata())
         WatchNetworkChannel.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
+
+        // 平台检测通道：区分 Wear OS 与 AOSP 定制手表（ColorOS Watch 等）。
+        // Dart 侧 GestureConfig 据此选择表冠守卫与滚动实现。
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.mjiutang.ngskg/platform"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getPlatformInfo" -> result.success(platformInfo())
+                else -> result.notImplemented()
+            }
+        }
 
         // 表冠 KeyEvent 兼容通道：dispatchKeyEvent 转发的事件由此流向 Dart
         EventChannel(

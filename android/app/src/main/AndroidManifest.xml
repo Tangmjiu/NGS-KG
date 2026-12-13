@@ -31,6 +31,13 @@
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- 平台检测用：Android 11+ 包可见性限制下，需显式声明才能查询
+         GMS / Wear 配套应用，用于区分 Wear OS 与 AOSP 定制手表 -->
+    <queries>
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.google.android.wearable.app" />
+    </queries>
+
     <application
         android:label="NGS-KG+ Watch"
         android:name="${applicationName}"
