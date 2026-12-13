@@ -10,7 +10,11 @@ import 'package:ngskg_plus/models/song.dart';
 import 'package:ngskg_plus/services/download_manager_service.dart';
 import 'package:ngskg_plus/services/music_service.dart';
 
-final _audioBytes = utf8.encode('offline rendition fixture');
+// 20KB 合成 mp3：ID3 魔数 + 填充，满足 save() 的 16KB 下限与格式校验
+final _audioBytes = Uint8List.fromList(<int>[
+  0x49, 0x44, 0x33, 0x04, 0x00, 0x00, // 'ID3' + 版本/标志
+  ...List<int>.filled(20 * 1024 - 6, 0),
+]);
 final _audioHash = md5.convert(_audioBytes).toString();
 const _lrc = '[00:01.00]第一句';
 const _song = Song(

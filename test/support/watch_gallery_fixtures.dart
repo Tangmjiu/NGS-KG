@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_lyric/flutter_lyric.dart';
@@ -20,7 +21,10 @@ import 'package:ngskg_plus/providers/mixins.dart';
 import 'package:ngskg_plus/providers/player_provider.dart';
 import 'package:ngskg_plus/providers/playlist_provider.dart';
 import 'package:ngskg_plus/services/auth_service.dart';
+import 'package:ngskg_plus/services/download_manager_service.dart';
 import 'package:ngskg_plus/services/music_service.dart';
+import 'package:ngskg_plus/services/offline_playlist_service.dart';
+import 'package:ngskg_plus/services/playlist_download_service.dart';
 import 'package:provider/provider.dart';
 
 // All media, accounts and file names here are synthetic. No URL is supplied:
@@ -171,6 +175,15 @@ class GalleryPlaylists extends Fake
   @override
   PlaylistDetail? currentPlaylist;
   @override
+  PlaylistSortMode sortMode = PlaylistSortMode.newestFirst;
+  @override
+  Future<void> setSortMode(PlaylistSortMode mode) async {
+    if (sortMode == mode) return;
+    sortMode = mode;
+    notifyListeners();
+  }
+
+  @override
   Future<void> fetchUserPlaylist(int? userId) async {}
   @override
   Future<void> fetchPlaylistDetail(String id) async {
@@ -225,6 +238,11 @@ class GalleryQuality extends Fake
   @override
   String get downloadQuality => 'flac';
   @override
+  bool listenWhileDownload = false;
+  @override
+  String listenWhileDownloadQuality =
+      AudioSettingsProvider.defaultListenWhileDownloadQuality;
+  @override
   Future<void> setCellularQuality(String key) async {
     cellularQuality = key;
     notifyListeners();
@@ -233,6 +251,16 @@ class GalleryQuality extends Fake
   Future<void> setWifiQuality(String key) async {
     if (failWifiSave) throw StateError('保存失败');
     wifiQuality = key;
+    notifyListeners();
+  }
+  @override
+  Future<void> setListenWhileDownload(bool value) async {
+    listenWhileDownload = value;
+    notifyListeners();
+  }
+  @override
+  Future<void> setListenWhileDownloadQuality(String key) async {
+    listenWhileDownloadQuality = key;
     notifyListeners();
   }
 }
@@ -339,6 +367,14 @@ class GalleryQr extends Fake implements AuthService {
       'iVBORw0KGgoAAAANSUhEUgAAAFcAAABXAQAAAABZs+TBAAAAyUlEQVR4nM2TMQ6CQBBF/wgJNmYvQAJXsKNbOq+jXoDQcSU7qPYaJF6ApcIE91sYY7VDqVNN8fL/zPyMEJ/iDt/6VQ9OwMXlQBHivHDFEQ1VzaHkafT7DV/Tbc/m63KDsaO5wSwaQ0nnDK3EmRSGwCOhkgXoFwgT38fvA05VEbJcSIWhWxvHYDXGL2wX0mleARDHCaoXOQEN1ZmBsy2oMDsIV2mfph43cq+BodQzlT65WlUHODQDW1XHjtJhruI6771w1+4jf/aDLy+XZn43MV8KAAAAAElFTkSuQmCC';
 }
 
+/// 测试夹具专用：跳过真实磁盘扫描，避免 fake async 中 I/O 永不完成。
+class _FixtureDownloads extends DownloadManagerService {
+  _FixtureDownloads(super.music, {super.documents});
+
+  @override
+  Future<void> load({bool refresh = false}) async {}
+}
+
 class GalleryFixtures {
   final player = GalleryPlayer();
   final auth = GalleryAuth();
@@ -346,6 +382,15 @@ class GalleryFixtures {
   final local = GalleryLocal();
   final music = GalleryMusic();
   final qr = GalleryQr();
+  late final Directory _documents = Directory.systemTemp.createTempSync(
+    'watch-gallery-fixtures-',
+  );
+  late final downloads = _FixtureDownloads(
+    music,
+    documents: () async => _documents,
+  );
+  late final offline = OfflinePlaylistService(downloads);
+  late final playlistDownload = PlaylistDownloadService(downloads, offline);
 
   Widget wrap(Widget child) => MultiProvider(
     providers: [
@@ -361,6 +406,11 @@ class GalleryFixtures {
       ),
       Provider<MusicService>.value(value: music),
       Provider<AuthService>.value(value: qr),
+      ChangeNotifierProvider<DownloadManagerService>.value(value: downloads),
+      ChangeNotifierProvider<OfflinePlaylistService>.value(value: offline),
+      ChangeNotifierProvider<PlaylistDownloadService>.value(
+        value: playlistDownload,
+      ),
     ],
     child: child,
   );
@@ -370,5 +420,13 @@ class GalleryFixtures {
     auth.dispose();
     likes.dispose();
     local.dispose();
+    playlistDownload.dispose();
+    offline.dispose();
+    downloads.dispose();
+    try {
+      _documents.deleteSync(recursive: true);
+    } on FileSystemException {
+      // 测试清理失败不影响结果
+    }
   }
 }

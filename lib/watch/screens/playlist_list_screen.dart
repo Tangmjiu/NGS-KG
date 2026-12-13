@@ -316,35 +316,38 @@ class _WatchPlaylistSongsScreenState extends State<WatchPlaylistSongsScreen> {
                     itemBuilder: (context, index) {
                       final player = context.read<PlayerProvider>();
                       if (index == 0) {
-                        return Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            IconButton.filledTonal(
-                              tooltip: '随机播放',
-                              icon: const Icon(Icons.shuffle_rounded),
-                              onPressed: () {
-                                final shuffled = List<Song>.of(songs)
-                                  ..shuffle();
-                                player.playSong(
-                                  shuffled.first,
-                                  playlist: shuffled,
-                                );
-                              },
-                            ),
-                            const SizedBox(width: 8),
-                            IconButton.filled(
-                              tooltip: '播放全部',
-                              icon: const Icon(Icons.play_arrow_rounded),
-                              onPressed: () =>
-                                  player.playSong(songs.first, playlist: songs),
-                            ),
-                            const SizedBox(width: 8),
-                            WatchDownloadAllButton(
-                              songs: songs,
-                              compact: true,
-                              playlist: widget.playlist,
-                            ),
-                          ],
+                        return SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton.filledTonal(
+                                tooltip: '随机播放',
+                                icon: const Icon(Icons.shuffle_rounded),
+                                onPressed: () {
+                                  final shuffled = List<Song>.of(songs)
+                                    ..shuffle();
+                                  player.playSong(
+                                    shuffled.first,
+                                    playlist: shuffled,
+                                  );
+                                },
+                              ),
+                              const SizedBox(width: 8),
+                              IconButton.filled(
+                                tooltip: '播放全部',
+                                icon: const Icon(Icons.play_arrow_rounded),
+                                onPressed: () =>
+                                    player.playSong(songs.first, playlist: songs),
+                              ),
+                              const SizedBox(width: 8),
+                              WatchDownloadAllButton(
+                                songs: songs,
+                                compact: true,
+                                playlist: widget.playlist,
+                              ),
+                            ],
+                          ),
                         );
                       }
                       final song = songs[index - 1];

@@ -11,6 +11,7 @@ import 'package:flutter_lyric/flutter_lyric.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ngskg_plus/models/song.dart';
 import 'package:ngskg_plus/providers/liked_songs_provider.dart';
+import 'package:ngskg_plus/providers/mixins.dart';
 import 'package:ngskg_plus/providers/player_provider.dart';
 import 'package:ngskg_plus/utils/navigation.dart';
 import 'package:ngskg_plus/utils/error_dialog.dart';
@@ -53,6 +54,12 @@ class _Player extends Fake with ChangeNotifier implements PlayerProvider {
   PlayMode get playMode => PlayMode.sequential;
   @override
   double currentSpeed = 1;
+  @override
+  double get volume => 0.8;
+  @override
+  void setVolume(double value) {}
+  @override
+  SleepTimerMode get sleepMode => SleepTimerMode.off;
   @override
   Duration? get sleepTimerDuration => null;
   @override

@@ -35,7 +35,6 @@ class WatchSleepTimerScreen extends StatelessWidget {
                 : null,
             onTap: () {
               player.setSleepTimer(Duration(minutes: minutes));
-              Navigator.of(context).pop();
             },
           ),
         RoundListTile(
@@ -48,7 +47,6 @@ class WatchSleepTimerScreen extends StatelessWidget {
               : null,
           onTap: () {
             player.setSleepAfterSong();
-            Navigator.of(context).pop();
           },
         ),
         RoundListTile(
@@ -61,7 +59,6 @@ class WatchSleepTimerScreen extends StatelessWidget {
               : null,
           onTap: () {
             player.setSleepAfterPlaylist();
-            Navigator.of(context).pop();
           },
         ),
         if (mode != SleepTimerMode.off)
@@ -70,7 +67,6 @@ class WatchSleepTimerScreen extends StatelessWidget {
             leading: const Icon(Icons.close_rounded),
             onTap: () {
               player.cancelSleepTimer();
-              Navigator.of(context).pop();
             },
           ),
       ],

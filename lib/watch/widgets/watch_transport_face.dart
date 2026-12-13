@@ -150,13 +150,15 @@ class WatchTransportFace extends StatelessWidget {
                         ),
                       ),
                     SizedBox(height: compact ? 4 : 6),
-                    if (width >= 144)
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    // 窄屏（圆屏 inset 后）也保持单行，避免 Wrap 折行把
+                    // 下方「歌词 / 更多操作」挤出可视区；略超宽时横向微滚。
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: actions,
-                      )
-                    else
-                      Wrap(alignment: WrapAlignment.center, children: actions),
+                      ),
+                    ),
                     SizedBox(
                       height: 48,
                       child: Stack(

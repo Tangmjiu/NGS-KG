@@ -34,9 +34,9 @@ class WatchPlayerInsets extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         (d * 0.135).clamp(16.0, 44.0), // 水平：接近内接正方形
-        (d * 0.115).clamp(22.0, 36.0), // 顶部：时间文本 + 上弧
+        (d * 0.12).clamp(22.0, 36.0), // 顶部：时间文本 + 上弧
         (d * 0.135).clamp(16.0, 44.0),
-        (d * 0.09).clamp(16.0, 30.0), // 底部：下弧
+        (d * 0.12).clamp(22.0, 36.0), // 底部：与顶部一致满足 0.12 圆屏安全边距
       ),
       child: child,
     );
