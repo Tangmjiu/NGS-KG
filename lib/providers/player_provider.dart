@@ -21,6 +21,7 @@ import '../utils/palette_extractor.dart';
 import '../services/music_service.dart';
 import '../services/network_type_service.dart';
 import '../services/notification_service.dart';
+import '../services/download_manager_service.dart';
 import '../constants/quality.dart';
 import 'mixins.dart';
 import 'audio_engine.dart';
@@ -48,6 +49,7 @@ class PlayerProvider extends ChangeNotifier
   final MusicService _musicService;
   final AudioSettingsProvider? _audioSettings;
   final LikedSongsProvider? _likedSongs;
+  final DownloadManagerService? _downloads;
   late final AudioEngine _engine;
   late final PlaylistQueue _queue;
 
@@ -261,6 +263,7 @@ class PlayerProvider extends ChangeNotifier
     this._musicService, {
     this._audioSettings,
     this._likedSongs,
+    this._downloads,
     @visibleForTesting AudioPlayer? audioPlayer,
   }) {
     _engine = AudioEngine(_musicService, player: audioPlayer);
@@ -500,6 +503,11 @@ class PlayerProvider extends ChangeNotifier
     final intent = _playIntentVersion;
     try {
       final prefs = await SharedPreferences.getInstance();
+      // 音量独立于播放快照，启动即恢复
+      final savedVolume = prefs.getDouble('playback_saved_volume');
+      if (savedVolume != null && savedVolume >= 0 && savedVolume <= 1) {
+        _engine.setVolume(savedVolume);
+      }
       if (_disposed || intent != _playIntentVersion || currentSong != null) {
         return;
       }
@@ -603,6 +611,15 @@ class PlayerProvider extends ChangeNotifier
     if (_queue.type == QueueType.fm) {
       _fmPlaybackUpdateCallback?.call(song, playtime: song.duration);
     }
+    // 定时停止（酷狗式）：播完这首 / 播完播放列表，优先于循环与自动切歌
+    if (sleepMode == SleepTimerMode.afterSong ||
+        (sleepMode == SleepTimerMode.afterPlaylist && _queue.isAtEndOfList)) {
+      _engine.pause();
+      _isPlaying = false;
+      cancelSleepTimer();
+      notifyListeners();
+      return;
+    }
     if (_queue.playMode == PlayMode.repeatOne) {
       _engine.isCompleting.value = false;
       unawaited(_engine.seekAndPlay(Duration.zero));
@@ -678,6 +695,8 @@ class PlayerProvider extends ChangeNotifier
 
   Future<void> _startSong(Song song, {Duration? initialPosition}) async {
     final intent = ++_playIntentVersion;
+    // 缓存优先：有网也先播本地整文件，无缓存再走联网（省流量、秒开）
+    final playSong = _downloads?.localResolve(song) ?? song;
     final variantHash = initialPosition == null
         ? null
         : _engine.resolvedVariantHash ?? _resumeVariantHash;
@@ -696,7 +715,7 @@ class PlayerProvider extends ChangeNotifier
     _palette = null;
     _cachedPaletteColors = null;
     _backgroundColor = null;
-    final lyricVersion = _prepareLyrics(song);
+    final lyricVersion = _prepareLyrics(playSong);
     _lyricController.setProgress(_position);
     unawaited(_savePlaybackState());
     notifyListeners();
@@ -706,13 +725,13 @@ class PlayerProvider extends ChangeNotifier
         ? settings.crossfadeMs
         : 0;
     if ((initialPosition == null &&
-            !await _applyQualityFromSettings(song, version)) ||
+            !await _applyQualityFromSettings(playSong, version)) ||
         !_isCurrentIntent(song, intent) ||
         version != _engine.currentVersion) {
       return;
     }
     final started = await _engine.play(
-      song,
+      playSong,
       version: version,
       effectKey: _effectKey,
       initialPosition: initialPosition,
@@ -730,9 +749,15 @@ class PlayerProvider extends ChangeNotifier
     notifyListeners();
     _updateNotification();
     if (!started) return;
-    unawaited(_extractPaletteFromCover(song, intent));
+    unawaited(_extractPaletteFromCover(playSong, intent));
     if (!_isOfflineSong(song)) {
-      unawaited(_fetchOnlineLyrics(song, lyricVersion));
+      // 本地缓存已带歌词/KRC 时不重复联网拉词
+      final localLyricsReady =
+          playSong.lyrics?.isNotEmpty == true ||
+          playSong.offlineKrcPath?.isNotEmpty == true;
+      if (!localLyricsReady) {
+        unawaited(_fetchOnlineLyrics(song, lyricVersion));
+      }
       unawaited(_fetchClimax(song, intent));
       final mixId = song.mixSongId;
       if (mixId != null &&
@@ -1416,10 +1441,23 @@ class PlayerProvider extends ChangeNotifier
     );
   }
 
-  double get volume => _engine.volume;
+  /// 当前设定音量（0.0–1.0）
+  double get volume => _engine.targetVolume;
 
   void setVolume(double volume) {
     _engine.setVolume(volume);
+    notifyListeners();
+    unawaited(_persistVolume(_engine.targetVolume));
+  }
+
+  /// 音量独立持久化（不依赖播放快照，重启后即刻生效）
+  Future<void> _persistVolume(double value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble('playback_saved_volume', value.clamp(0.0, 1.0));
+    } catch (e) {
+      Log.w('player_provider', 'save volume failed (${e.runtimeType})');
+    }
   }
 
   void setSpeed(double speed) {

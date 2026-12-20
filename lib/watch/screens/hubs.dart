@@ -8,6 +8,8 @@ import '../../constants/quality.dart';
 import '../../providers/audio_settings_provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/player_provider.dart';
+import '../../services/download_manager_service.dart';
+import '../../services/playlist_download_service.dart';
 import '../utils/format.dart';
 import '../utils/watch_layout.dart';
 import '../widgets/round_list_tile.dart';
@@ -15,10 +17,12 @@ import '../widgets/watch_album_backdrop.dart';
 import '../widgets/watch_cover_art.dart';
 import '../widgets/watch_quick_panel.dart';
 import 'audio_output_screen.dart';
+import 'download_queue_screen.dart';
 import 'fm_screen.dart';
 import 'liked_songs_screen.dart';
 import 'local_music_screen.dart';
 import 'login_screen.dart';
+import 'offline_playlists_screen.dart';
 import 'player_screen.dart';
 import 'playlist_list_screen.dart';
 import 'queue_screen.dart';
@@ -39,7 +43,7 @@ class ListenHubPage extends StatelessWidget {
     final song = player.currentSong;
     final colors = Theme.of(context).colorScheme;
     final layout = WatchLayout.of(context);
-    final inset = layout.isRound ? layout.diameter * .12 : 8.0;
+    final inset = (layout.isRound ? layout.diameter * .146 : 8.0).clamp(8.0, 40.0);
     void findMusic() => _open(context, const WatchSearchScreen());
     void openPlayer() => _open(context, const WatchPlayerScreen());
     return Stack(
@@ -190,15 +194,15 @@ class _Menu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final layout = WatchLayout.of(context);
-    final inset = layout.isRound ? layout.diameter * .12 : 8.0;
+    final inset = (layout.isRound ? layout.diameter * .146 : 8.0).clamp(8.0, 40.0);
     final playing = context.select((PlayerProvider p) => p.currentSong != null);
     return ListView(
       primary: true,
       padding: EdgeInsets.fromLTRB(
         inset,
-        inset + 4,
+        inset * 0.5 + 4,
         inset,
-        inset + (playing ? 60 : 0),
+        inset * 0.5 + (playing ? 60 : 0),
       ),
       children: [
         Padding(
@@ -243,12 +247,37 @@ class DiscoverHubPage extends StatelessWidget {
 class LibraryHubPage extends StatelessWidget {
   const LibraryHubPage({super.key});
   @override
-  Widget build(BuildContext context) => const _Menu('音乐库', [
-    _Link('歌单', Icons.library_music_rounded, WatchPlaylistListScreen()),
-    _Link('收藏', Icons.favorite_outline_rounded, WatchLikedSongsScreen()),
-    _Link('本地音乐', Icons.folder_open_rounded, WatchLocalMusicScreen()),
-    _Link('播放队列', Icons.queue_music_rounded, WatchQueueScreen()),
-  ]);
+  Widget build(BuildContext context) {
+    final manager = context.watch<DownloadManagerService>();
+    final batch = context.watch<PlaylistDownloadService>();
+    String? subtitle;
+    if (batch.isActive) {
+      subtitle = '整单下载中 ${batch.done}/${batch.total}';
+    } else if (manager.isBusy) {
+      subtitle = manager.activeTitle != null
+          ? '正在下载 ${manager.activeTitle}'
+          : '正在下载';
+    } else {
+      subtitle = '无任务';
+    }
+    return _Menu('音乐库', [
+      const _Link('歌单', Icons.library_music_rounded, WatchPlaylistListScreen()),
+      const _Link(
+        '离线歌单',
+        Icons.download_for_offline_outlined,
+        WatchOfflinePlaylistsScreen(),
+      ),
+      const _Link('收藏', Icons.favorite_outline_rounded, WatchLikedSongsScreen()),
+      const _Link('本地与下载', Icons.folder_open_rounded, WatchLocalMusicScreen()),
+      RoundListTile(
+        title: '正在下载',
+        subtitle: subtitle,
+        leading: const Icon(Icons.downloading_rounded),
+        onTap: () => _open(context, const WatchDownloadQueueScreen()),
+      ),
+      const _Link('播放队列', Icons.queue_music_rounded, WatchQueueScreen()),
+    ]);
+  }
 }
 
 class MeHubPage extends StatelessWidget {

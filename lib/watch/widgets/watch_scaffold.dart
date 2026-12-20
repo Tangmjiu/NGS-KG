@@ -5,6 +5,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart' show SpringSimulation;
 
@@ -127,12 +128,35 @@ class _WatchTimeTextState extends State<WatchTimeText> {
 }
 
 /// 右滑返回：跟手平移，超过阈值或快速甩动时返回上一页。
+///
+/// 仅在左缘 [edgeZoneRatio] 内的横滑才接管返回手势，
+/// 内容区的横向拖动（如进度条拖拽）不受干扰。
 class _SwipeBackWrapper extends StatefulWidget {
   final Widget child;
   const _SwipeBackWrapper({required this.child});
 
   @override
   State<_SwipeBackWrapper> createState() => _SwipeBackWrapperState();
+}
+
+/// 只在屏幕左缘参与手势竞争的水平拖拽识别器。
+///
+/// [GestureDetector] 默认的 [HorizontalDragGestureRecognizer] 会抢占
+/// 所有横滑事件，导致内容区的横滑（播放器拖拽进度等）失效。
+/// 此识别器在 [addPointer] 阶段检查触点位置，不在左缘时不加入手势竞争。
+class _EdgeHorizontalDragRecognizer extends HorizontalDragGestureRecognizer {
+  _EdgeHorizontalDragRecognizer({required this.edgeWidth});
+
+  /// 左缘命中区域宽度（全局坐标）
+  final double edgeWidth;
+
+  @override
+  void addPointer(PointerDownEvent event) {
+    if (event.position.dx <= edgeWidth) {
+      super.addPointer(event);
+    }
+    // 不在左缘时不调用 super → 不加入手势竞争，事件留给内容区
+  }
 }
 
 class _SwipeBackWrapperState extends State<_SwipeBackWrapper>
@@ -168,27 +192,44 @@ class _SwipeBackWrapperState extends State<_SwipeBackWrapper>
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.of(context).size.width;
-    return GestureDetector(
-      onHorizontalDragDown: (d) {
-        _edge = d.globalPosition.dx <= width * .16;
-        if (_edge) _resetController?.stop();
+    return RawGestureDetector(
+      // translucent：即使子组件未命中（如 Padding 边距区），探测器也能收到事件。
+      // deferToChild 会导致左缘 padding 区触摸丢失 → 返回手势在窄条外完全失灵。
+      behavior: HitTestBehavior.translucent,
+      gestures: <Type, GestureRecognizerFactory>{
+        _EdgeHorizontalDragRecognizer:
+            GestureRecognizerFactoryWithHandlers<_EdgeHorizontalDragRecognizer>(
+          // 边缘区放宽到 32%：圆屏左侧弧度压缩了实际可触宽度，
+          // 18% 在圆屏上仅约 11px 有效条带，用户根本摸不到。
+          () => _EdgeHorizontalDragRecognizer(edgeWidth: width * .32),
+          (_EdgeHorizontalDragRecognizer instance) {
+            instance
+              ..onDown = (d) {
+                _edge = true;
+                _resetController?.stop();
+              }
+              ..onUpdate = (details) {
+                if (!_edge) return;
+                // 只响应向右（返回方向）的拖动
+                final next = _drag + details.delta.dx;
+                if (next > 0) setState(() => _drag = next);
+              }
+              ..onEnd = (details) {
+                if (!_edge) return;
+                final velocity = details.primaryVelocity ?? 0;
+                // 手表屏小，阈值降低：拖 25% 屏宽 或 速度 > 350 即返回
+                if (_drag > width * 0.25 || velocity > 350) {
+                  Navigator.of(context).maybePop();
+                } else {
+                  _animateBack();
+                }
+              }
+              ..onCancel = () {
+                if (_edge) _animateBack();
+              };
+          },
+        ),
       },
-      onHorizontalDragUpdate: (details) {
-        if (!_edge) return;
-        // 只响应向右（返回方向）的拖动
-        final next = _drag + details.delta.dx;
-        if (next > 0) setState(() => _drag = next);
-      },
-      onHorizontalDragEnd: (details) {
-        if (!_edge) return;
-        final velocity = details.primaryVelocity ?? 0;
-        if (_drag > width * 0.35 || velocity > 700) {
-          Navigator.of(context).maybePop();
-        } else {
-          _animateBack();
-        }
-      },
-      onHorizontalDragCancel: _animateBack,
       child: Transform.translate(
         offset: Offset(_drag, 0),
         child: Opacity(

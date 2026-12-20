@@ -18,6 +18,8 @@ import 'services/api_client.dart';
 import 'services/api_config.dart';
 import 'services/music_service.dart';
 import 'services/download_manager_service.dart';
+import 'services/playlist_download_service.dart';
+import 'services/offline_playlist_service.dart';
 import 'services/auth_service.dart';
 import 'services/notification_service.dart';
 import 'services/cache_service.dart';
@@ -30,6 +32,7 @@ import 'utils/navigation.dart';
 
 import 'watch/app.dart';
 import 'watch/theme/watch_theme_provider.dart';
+import 'watch/utils/gesture_config.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -85,6 +88,10 @@ Future<void> main() async {
   final authService = AuthService();
   final audioSettings = AudioSettingsProvider()..init();
   final watchThemeProvider = WatchThemeProvider()..init();
+  // 手势/输入配置（屏幕形状、表冠按键映射的手动指定）
+  await GestureConfig.instance.load();
+  // 平台检测（Wear OS / AOSP 定制手表），失败静默兜底 AOSP
+  await GestureConfig.instance.detectPlatform();
   final likedSongs = LikedSongsProvider(musicService);
   final authProvider = AuthProvider(
     authService,
@@ -105,15 +112,28 @@ Future<void> main() async {
           create: (_) =>
               DownloadManagerService(musicService, auth: authProvider)..load(),
         ),
+        ChangeNotifierProvider(
+          create: (context) =>
+              OfflinePlaylistService(context.read<DownloadManagerService>())
+                ..load(),
+        ),
+        ChangeNotifierProvider(
+          create: (context) => PlaylistDownloadService(
+            context.read<DownloadManagerService>(),
+            context.read<OfflinePlaylistService>(),
+          ),
+        ),
         Provider<AuthService>.value(value: authService),
         ChangeNotifierProvider.value(value: audioSettings),
         ChangeNotifierProvider.value(value: watchThemeProvider),
+        ChangeNotifierProvider.value(value: GestureConfig.instance),
         ChangeNotifierProvider.value(value: authProvider),
         ChangeNotifierProvider(
-            create: (_) => PlayerProvider(
+            create: (context) => PlayerProvider(
                   musicService,
                   audioSettings: audioSettings,
                   likedSongs: likedSongs,
+                  downloads: context.read<DownloadManagerService>(),
                 )),
         ChangeNotifierProvider(create: (_) => PlaylistProvider(musicService)),
         ChangeNotifierProvider.value(value: likedSongs),

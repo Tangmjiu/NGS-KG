@@ -3,7 +3,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:wearable_rotary/wearable_rotary.dart';
+import '../utils/rotary_input.dart';
 
 import '../../providers/player_provider.dart';
 import '../widgets/watch_player_primitives.dart';

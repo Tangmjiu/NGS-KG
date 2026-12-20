@@ -8,7 +8,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:wearable_rotary/wearable_rotary.dart';
+import '../utils/rotary_input.dart';
 
 import '../../providers/auth_provider.dart';
 import '../../services/auth_service.dart';
@@ -49,19 +49,21 @@ class _WatchFlowPageState extends State<WatchFlowPage> {
     _rotary = rotaryEvents.listen((event) {
       if (!mounted ||
           !widget.active ||
-          ModalRoute.of(context)?.isCurrent != true ||
           !_scroll.hasClients ||
-          !_scroll.position.hasContentDimensions) {
+          !_scroll.position.hasContentDimensions ||
+          (ModalRoute.of(context)?.isCurrent == false)) {
         return;
       }
-      final pos = _scroll.position;
-      final step = pos.viewportDimension * .25;
-      final offset =
-          pos.pixels +
-          (event.direction == RotaryDirection.clockwise ? step : -step);
-      _scroll.jumpTo(
-        offset.clamp(pos.minScrollExtent, pos.maxScrollExtent).toDouble(),
-      );
+      try {
+        final pos = _scroll.position;
+        final step = pos.viewportDimension * .25;
+        final offset =
+            pos.pixels +
+            (event.direction == RotaryDirection.clockwise ? step : -step);
+        _scroll.jumpTo(
+          offset.clamp(pos.minScrollExtent, pos.maxScrollExtent).toDouble(),
+        );
+      } catch (_) {}
     }, onError: (Object _) {});
   }
 
@@ -220,7 +222,7 @@ class _QrLoginState extends State<_QrLogin> {
       setState(() => _image = bytes);
       _schedule(key, request);
     } catch (_) {
-      if (mounted && request == _request) setState(() => _error = '没能加载二维码');
+      if (mounted && request == _request) setState(() => _error = '二维码加载失败');
     }
   }
 
@@ -248,7 +250,7 @@ class _QrLoginState extends State<_QrLogin> {
         return;
       }
       if (status == 0 || status == 4) {
-        setState(() => _error = status == 0 ? '二维码已过期' : '没能确认账号');
+        setState(() => _error = status == 0 ? '二维码已过期' : '账号确认失败');
         return;
       }
       _failedPolls = 0;
@@ -380,7 +382,7 @@ class _PhoneLoginState extends State<_PhoneLogin> {
         if (_wait == 0) timer.cancel();
       });
     } catch (_) {
-      if (mounted) setState(() => _error = '验证码没发出去，请重试');
+      if (mounted) setState(() => _error = '验证码发送失败，请重试');
     } finally {
       if (mounted) setState(() => _busy = false);
     }

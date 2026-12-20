@@ -15,11 +15,17 @@ class AudioSettingsProvider extends ChangeNotifier {
   static const _keyUploadHistory = 'audio_upload_history';
   static const _keyCrossfade = 'audio_crossfade_enabled';
   static const _keyCrossfadeDuration = 'audio_crossfade_ms';
+  static const _keyListenWhileDownload = 'audio_listen_while_download';
+  static const _keyListenWhileDownloadQuality =
+      'audio_listen_while_download_quality';
 
   /// 默认值：WiFi 无损，蜂窝标准，下载无损，智能关
   static const defaultWifi = 'high';
   static const defaultCellular = '128';
   static const defaultDownload = 'high';
+
+  /// 边听边下默认标准音质（对齐酷狗官方：省空间优先）
+  static const defaultListenWhileDownloadQuality = '128';
 
   String _wifiQuality = defaultWifi;
   String _cellularQuality = defaultCellular;
@@ -28,6 +34,8 @@ class AudioSettingsProvider extends ChangeNotifier {
   bool _uploadHistory = true;
   bool _crossfadeEnabled = false;
   int _crossfadeMs = 2000;
+  bool _listenWhileDownload = false;
+  String _listenWhileDownloadQuality = defaultListenWhileDownloadQuality;
 
   // ─── Getters ───
 
@@ -38,6 +46,8 @@ class AudioSettingsProvider extends ChangeNotifier {
   bool get uploadHistory => _uploadHistory;
   bool get crossfadeEnabled => _crossfadeEnabled;
   int get crossfadeMs => _crossfadeMs;
+  bool get listenWhileDownload => _listenWhileDownload;
+  String get listenWhileDownloadQuality => _listenWhileDownloadQuality;
 
   // ─── 初始化 ───
 
@@ -51,6 +61,10 @@ class AudioSettingsProvider extends ChangeNotifier {
       _uploadHistory = prefs.getBool(_keyUploadHistory) ?? true;
       _crossfadeEnabled = prefs.getBool(_keyCrossfade) ?? false;
       _crossfadeMs = prefs.getInt(_keyCrossfadeDuration) ?? 2000;
+      _listenWhileDownload = prefs.getBool(_keyListenWhileDownload) ?? false;
+      _listenWhileDownloadQuality =
+          prefs.getString(_keyListenWhileDownloadQuality) ??
+          defaultListenWhileDownloadQuality;
       notifyListeners();
     } catch (e, s) {
       Log.e('AudioSettings', 'init error', e, s);
@@ -110,6 +124,20 @@ class AudioSettingsProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_keyCrossfadeDuration, ms);
+  }
+
+  Future<void> setListenWhileDownload(bool value) async {
+    _listenWhileDownload = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyListenWhileDownload, value);
+  }
+
+  Future<void> setListenWhileDownloadQuality(String key) async {
+    _listenWhileDownloadQuality = key;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyListenWhileDownloadQuality, key);
   }
 
   /// 获取当前网络应使用的音质上限

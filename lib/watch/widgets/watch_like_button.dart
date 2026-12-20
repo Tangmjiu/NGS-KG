@@ -46,7 +46,7 @@ class _WatchLikeButtonState extends State<WatchLikeButton> {
       if (ok) {
         WatchMotion.confirm();
       } else {
-        showErrorDialog(title: '没能更新收藏', message: '请检查网络后再试。');
+        showErrorDialog(title: '收藏更新失败', message: '请检查网络后重试');
       }
     } finally {
       if (mounted) setState(() => _busy = false);

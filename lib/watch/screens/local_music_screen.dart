@@ -43,7 +43,7 @@ class _WatchLocalMusicScreenState extends State<WatchLocalMusicScreen> {
     final songs = local.songs;
     final localHeaderIndex = tracks.isEmpty ? 1 : tracks.length + 1;
     final localStart = localHeaderIndex + 1;
-    final status = local.isScanning ? '正在扫描手表' : local.error ?? '手表里还没有音乐';
+    final status = local.isScanning ? '正在扫描' : local.error ?? '手表里还没有音乐';
     return WatchScaffold(
       body: Column(
         children: [
