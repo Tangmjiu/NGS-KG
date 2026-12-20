@@ -91,7 +91,7 @@ class _WatchOnboardingScreenState extends State<WatchOnboardingScreen> {
           ),
           children: [
             Text(
-              crown ? '转动表冠浏览列表，在播放页调节音量。' : '首页左右滑动翻页，向上快滑打开快捷面板。双击播放页可暂停或继续。',
+              crown ? '转表冠翻列表，播放页调音量。' : '左右滑动切页，上滑打开快捷面板。双击播放页暂停或继续。',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyMedium,
             ),

@@ -43,44 +43,82 @@ class WatchDownloadAllButton extends StatelessWidget {
     final service = context.watch<PlaylistDownloadService>();
     final queued = service.queuedBatchCount;
     final running = service.isRunning;
+    final actionStyle = IconButton.styleFrom(
+      minimumSize: const Size.square(36),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
     final button = IconButton.filledTonal(
       // 有任务在跑时点此按钮 = 加入队列排队（不再被禁止）
-      tooltip: running ? '加入下载队列（排队 ${queued + 1}）' : tooltip,
+      tooltip: running ? '加入队列（待下 ${queued + 1}）' : tooltip,
+      style: compact
+          ? null
+          : IconButton.styleFrom(
+              minimumSize: const Size.square(40),
+              padding: EdgeInsets.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+      iconSize: compact ? null : 20,
       icon: Icon(running ? Icons.add_to_queue_rounded : Icons.download_rounded),
       onPressed: songs.isEmpty ? null : () => _pickQuality(context),
     );
     if (compact) return button;
-    return Row(
+    if (!running && queued == 0) {
+      return IconButton.filledTonal(
+        tooltip: tooltip,
+        icon: const Icon(Icons.download_rounded),
+        onPressed: songs.isEmpty ? null : () => _pickQuality(context),
+      );
+    }
+    final theme = Theme.of(context);
+    return Column(
       mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        button,
-        if (running) ...[
-          const SizedBox(width: 6),
-          Text(
-            '${service.done}/${service.total}',
-            style: Theme.of(context).textTheme.labelMedium,
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 4,
+          runSpacing: 2,
+          children: [
+            SizedBox.square(dimension: 40, child: button),
+            if (running) ...[
+              Text(
+                '${service.done}/${service.total}',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              IconButton(
+                tooltip: '停止当前歌单',
+                style: actionStyle,
+                iconSize: 20,
+                icon: const Icon(Icons.stop_rounded),
+                onPressed: service.cancel,
+              ),
+            ],
+          ],
+        ),
+        if (queued > 0)
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 2,
+            children: [
+              Text(
+                '排队 $queued',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+              IconButton(
+                tooltip: '清空排队',
+                style: actionStyle,
+                iconSize: 18,
+                icon: const Icon(Icons.playlist_remove_rounded),
+                onPressed: service.cancelQueued,
+              ),
+            ],
           ),
-          IconButton(
-            tooltip: '停止当前歌单',
-            icon: const Icon(Icons.stop_rounded),
-            onPressed: service.cancel,
-          ),
-        ],
-        if (queued > 0) ...[
-          const SizedBox(width: 4),
-          Text(
-            '排队 $queued',
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: Theme.of(context).colorScheme.primary,
-            ),
-          ),
-          IconButton(
-            tooltip: '清空排队歌单',
-            icon: const Icon(Icons.playlist_remove_rounded),
-            onPressed: service.cancelQueued,
-          ),
-        ],
       ],
     );
   }

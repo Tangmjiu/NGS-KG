@@ -83,7 +83,7 @@ class _WatchRankListScreenState extends State<WatchRankListScreen> {
                   }
                   if (snapshot.hasError) {
                     return WatchCatalogNotice(
-                      '榜单没能加载',
+                      '榜单加载失败',
                       icon: Icons.cloud_off_rounded,
                       action: TextButton(
                         onPressed: _reload,
@@ -204,7 +204,7 @@ class _WatchRankSongsScreenState extends State<WatchRankSongsScreen> {
                 }
                 if (snapshot.hasError) {
                   return WatchCatalogNotice(
-                    '榜单歌曲没能加载',
+                    '歌曲加载失败',
                     icon: Icons.cloud_off_rounded,
                     action: TextButton(
                       onPressed: () => setState(() {
@@ -217,7 +217,7 @@ class _WatchRankSongsScreenState extends State<WatchRankSongsScreen> {
                 final songs = snapshot.data ?? const <Song>[];
                 if (songs.isEmpty) {
                   return const WatchCatalogNotice(
-                    '这个榜单里还没有歌',
+                    '榜单里没有歌',
                     icon: Icons.music_note_outlined,
                   );
                 }

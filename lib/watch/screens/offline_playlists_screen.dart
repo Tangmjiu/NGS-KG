@@ -75,7 +75,7 @@ class _WatchOfflinePlaylistsScreenState
     if (!mounted) return;
     setState(() {
       _scanning = false;
-      _scanNote = adopted > 0 ? '已收编 $adopted 个歌单' : '没有新的完整缓存歌单';
+      _scanNote = adopted > 0 ? '已加入 $adopted 个歌单' : '没有新的已缓存歌单';
     });
   }
 
@@ -87,11 +87,18 @@ class _WatchOfflinePlaylistsScreenState
       body: Column(
         children: [
           const WatchCatalogTitle('离线歌单'),
-          _ScanToggle(label: _scanNote ?? '扫描已缓存歌单', busy: _scanning, onTap: _scan),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: _ScanToggle(
+              label: _scanNote ?? '扫描已缓存',
+              busy: _scanning,
+              onTap: _scan,
+            ),
+          ),
           Expanded(
             child: playlists.isEmpty
                 ? WatchCatalogNotice(
-                    _scanning ? '正在扫描歌单' : '还没有离线歌单\n整歌单下载后自动加入',
+                    _scanning ? '正在扫描' : '还没有离线歌单\n整单下载后自动加入',
                     icon: Icons.download_for_offline_outlined,
                     busy: _scanning,
                   )
@@ -142,10 +149,14 @@ class _ScanToggle extends StatelessWidget {
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                 const SizedBox(width: 4),
-                Text(
-                  label,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ],
@@ -270,7 +281,7 @@ class WatchOfflinePlaylistSongsScreen extends StatelessWidget {
     if (entry == null) {
       return const WatchScaffold(
         body: WatchCatalogNotice(
-          '离线歌单已移除',
+          '已移除离线歌单',
           icon: Icons.download_for_offline_outlined,
         ),
       );
@@ -294,7 +305,7 @@ class WatchOfflinePlaylistSongsScreen extends StatelessWidget {
           Expanded(
             child: songs.isEmpty
                 ? const WatchCatalogNotice(
-                    '歌单里没有歌曲',
+                    '歌单里没有歌',
                     icon: Icons.queue_music_rounded,
                   )
                 : WatchScrollList(
@@ -303,44 +314,85 @@ class WatchOfflinePlaylistSongsScreen extends StatelessWidget {
                     itemBuilder: (context, index) {
                       final player = context.read<PlayerProvider>();
                       if (index == 0) {
-                        return Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            IconButton.filledTonal(
-                              tooltip: '随机播放',
-                              icon: const Icon(Icons.shuffle_rounded),
-                              onPressed: cached == 0
-                                  ? null
-                                  : () {
-                                      final shuffled =
-                                          List<Song>.of(cachedSongs)..shuffle();
-                                      player.playSong(
-                                        shuffled.first,
-                                        playlist: shuffled,
-                                      );
-                                    },
-                            ),
-                            const SizedBox(width: 8),
-                            IconButton.filled(
-                              tooltip: '播放全部',
-                              icon: const Icon(Icons.play_arrow_rounded),
-                              onPressed: cached == 0
-                                  ? null
-                                  : () => player.playSong(
-                                      cachedSongs.first,
-                                      playlist: cachedSongs,
+                        return LayoutBuilder(
+                          builder: (context, constraints) {
+                            final compact = constraints.maxWidth < 156;
+                            final gap = compact ? 2.0 : 6.0;
+                            final size = compact
+                                ? ((constraints.maxWidth - gap * 2) / 3).clamp(
+                                    38.0,
+                                    48.0,
+                                  )
+                                : 48.0;
+                            final style = IconButton.styleFrom(
+                              minimumSize: Size.square(size),
+                              padding: EdgeInsets.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            );
+                            return Center(
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SizedBox.square(
+                                    dimension: size,
+                                    child: IconButton.filledTonal(
+                                      tooltip: '随机播放',
+                                      style: style,
+                                      iconSize: compact ? 20 : 24,
+                                      icon: const Icon(Icons.shuffle_rounded),
+                                      onPressed: cached == 0
+                                          ? null
+                                          : () {
+                                              final shuffled = List<Song>.of(
+                                                cachedSongs,
+                                              )..shuffle();
+                                              player.playSong(
+                                                shuffled.first,
+                                                playlist: shuffled,
+                                              );
+                                            },
                                     ),
-                            ),
-                            const SizedBox(width: 8),
-                            IconButton.filledTonal(
-                              tooltip: '移除离线歌单',
-                              icon: const Icon(Icons.delete_outline_rounded),
-                              onPressed: () async {
-                                await offline.remove(entry.key);
-                                if (context.mounted) Navigator.pop(context);
-                              },
-                            ),
-                          ],
+                                  ),
+                                  SizedBox(width: gap),
+                                  SizedBox.square(
+                                    dimension: size,
+                                    child: IconButton.filled(
+                                      tooltip: '播放全部',
+                                      style: style,
+                                      iconSize: compact ? 22 : 24,
+                                      icon: const Icon(
+                                        Icons.play_arrow_rounded,
+                                      ),
+                                      onPressed: cached == 0
+                                          ? null
+                                          : () => player.playSong(
+                                              cachedSongs.first,
+                                              playlist: cachedSongs,
+                                            ),
+                                    ),
+                                  ),
+                                  SizedBox(width: gap),
+                                  SizedBox.square(
+                                    dimension: size,
+                                    child: IconButton.filledTonal(
+                                      tooltip: '移除离线歌单',
+                                      style: style,
+                                      iconSize: compact ? 20 : 24,
+                                      icon: const Icon(
+                                        Icons.delete_outline_rounded,
+                                      ),
+                                      onPressed: () async {
+                                        await offline.remove(entry.key);
+                                        if (context.mounted) {
+                                          Navigator.pop(context);
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
                         );
                       }
                       final song = resolved[index - 1];

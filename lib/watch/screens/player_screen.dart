@@ -361,7 +361,7 @@ String sleepTimerLabel(PlayerProvider player) {
     case SleepTimerMode.afterSong:
       return '播完这首';
     case SleepTimerMode.afterPlaylist:
-      return '播完播放列表';
+      return '播完列表';
     case SleepTimerMode.off:
       return '未开启';
   }
@@ -394,39 +394,67 @@ class _VolumePage extends StatelessWidget {
           value: volume,
           onChanged: player.setVolume,
         ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            IconButton.filledTonal(
-              tooltip: '减小',
-              style: IconButton.styleFrom(minimumSize: const Size.square(48)),
-              icon: const Icon(Icons.remove_rounded),
-              onPressed: volume <= 0
-                  ? null
-                  : () => player.setVolume(volume - _step),
-            ),
-            const SizedBox(width: 10),
-            IconButton.filledTonal(
-              tooltip: '静音',
-              style: IconButton.styleFrom(minimumSize: const Size.square(48)),
-              icon: const Icon(Icons.volume_off_rounded),
-              onPressed: volume <= 0 ? null : () => player.setVolume(0),
-            ),
-            const SizedBox(width: 10),
-            IconButton.filledTonal(
-              tooltip: '增大',
-              style: IconButton.styleFrom(minimumSize: const Size.square(48)),
-              icon: const Icon(Icons.add_rounded),
-              onPressed: volume >= 1
-                  ? null
-                  : () => player.setVolume(volume + _step),
-            ),
-          ],
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 164;
+            final gap = compact ? 2.0 : 8.0;
+            final size = compact
+                ? ((constraints.maxWidth - gap * 2) / 3).clamp(38.0, 48.0)
+                : 48.0;
+            final style = IconButton.styleFrom(
+              minimumSize: Size.square(size),
+              padding: EdgeInsets.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            );
+            return Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox.square(
+                    dimension: size,
+                    child: IconButton.filledTonal(
+                      tooltip: '减小',
+                      style: style,
+                      iconSize: compact ? 20 : 24,
+                      icon: const Icon(Icons.remove_rounded),
+                      onPressed: volume <= 0
+                          ? null
+                          : () => player.setVolume(volume - _step),
+                    ),
+                  ),
+                  SizedBox(width: gap),
+                  SizedBox.square(
+                    dimension: size,
+                    child: IconButton.filledTonal(
+                      tooltip: '静音',
+                      style: style,
+                      iconSize: compact ? 20 : 24,
+                      icon: const Icon(Icons.volume_off_rounded),
+                      onPressed: volume <= 0 ? null : () => player.setVolume(0),
+                    ),
+                  ),
+                  SizedBox(width: gap),
+                  SizedBox.square(
+                    dimension: size,
+                    child: IconButton.filledTonal(
+                      tooltip: '增大',
+                      style: style,
+                      iconSize: compact ? 20 : 24,
+                      icon: const Icon(Icons.add_rounded),
+                      onPressed: volume >= 1
+                          ? null
+                          : () => player.setVolume(volume + _step),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
         const SizedBox(height: 6),
         Center(
           child: Text(
-            '步进 5% · 音量会记住，下次启动仍然生效',
+            '每次 5%，自动保存',
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),

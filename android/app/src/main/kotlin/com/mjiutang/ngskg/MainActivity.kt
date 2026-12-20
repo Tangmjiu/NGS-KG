@@ -33,6 +33,7 @@ class MainActivity : FlutterActivity() {
         if (com.samsung.wearable_rotary.WearableRotaryPlugin.onGenericMotionEvent(event)) return true
         // 2) 非 Wear OS 表冠可能以滚轮 MotionEvent 派发（AXIS_VSCROLL / AXIS_SCROLL）
         //    SOURCE_CLASS_SCROLLWHEEL = 0x00000004；部分厂商系统走此路径
+        //    与 WearableRotaryPlugin 保持统一语义：AXIS_SCROLL < 0 为 clockwise（向下滚动 / 增大音量）。
         val src = event.source
         if (src and 0x00000004 != 0 || src and android.view.InputDevice.SOURCE_MOUSE != 0) {
             val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
@@ -40,7 +41,7 @@ class MainActivity : FlutterActivity() {
             val delta = if (kotlin.math.abs(vScroll) >= kotlin.math.abs(hScroll)) vScroll else hScroll
             if (delta != 0f) {
                 forwardCrown(
-                    if (delta > 0) "clockwise" else "counterClockwise",
+                    if (delta < 0) "clockwise" else "counterClockwise",
                     kotlin.math.abs(delta) * 25.0,
                     -1
                 )
@@ -99,9 +100,12 @@ class MainActivity : FlutterActivity() {
         else -> false
     }
 
-    /// 按映射模式过滤后的方向；不匹配返回 null
+    /// 按映射模式过滤后的方向；不匹配返回 null。
+    /// 统一内部方向语义（与 wearable_rotary 及 Flutter 页面一致）：
+    /// - clockwise = 顺时针 = 列表向下滚动 = 播放页增大音量
+    /// - counterClockwise = 逆时针 = 列表向上滚动 = 播放页减小音量
     private fun crownDirection(keyCode: Int, mode: String): String? {
-        val down = keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+        val clockwise = keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
             keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
             keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
             keyCode == KeyEvent.KEYCODE_PAGE_DOWN ||
@@ -110,7 +114,7 @@ class MainActivity : FlutterActivity() {
             keyCode == KeyEvent.KEYCODE_MOVE_END ||
             keyCode == KeyEvent.KEYCODE_STEM_2 ||
             keyCode == KeyEvent.KEYCODE_STEM_3
-        val up = keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+        val counterClockwise = keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
             keyCode == KeyEvent.KEYCODE_DPAD_UP ||
             keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
             keyCode == KeyEvent.KEYCODE_PAGE_UP ||
@@ -119,10 +123,9 @@ class MainActivity : FlutterActivity() {
             keyCode == KeyEvent.KEYCODE_MOVE_HOME ||
             keyCode == KeyEvent.KEYCODE_STEM_1 ||
             keyCode == KeyEvent.KEYCODE_STEM_PRIMARY
-        // 顺时针 = 向下滚动；音量/方向键的"减少"方向视为顺时针
         val dir = when {
-            down -> "clockwise"
-            up -> "counterClockwise"
+            clockwise -> "clockwise"
+            counterClockwise -> "counterClockwise"
             else -> return null
         }
         // volume 模式只收音量键，dpad 模式只收方向/翻页/导航键（排除音量）
@@ -166,6 +169,7 @@ class MainActivity : FlutterActivity() {
     private val CHANNEL_AUDIO_ROUTE = "com.mjiutang.ngskg/audio_route"
     private val CHANNEL_AUDIO_ROUTE_EVENTS = "com.mjiutang.ngskg/audio_route_events"
     private val CHANNEL_LOG_EXPORT = "com.mjiutang.ngskg/log_export"
+    private val CHANNEL_THEME = "com.mjiutang.ngskg/theme"
 
     private var playbackService: PlaybackService? = null
     private var callbackChannel: BasicMessageChannel<String>? = null
@@ -215,6 +219,24 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    /// 读取系统 Monet / Material You 动态强调色（Android 12+ / API 31+）。
+    /// 不支持或定制 ROM 缺失资源时返回 supported=false，由 Flutter 回退到预设/自定义种子色。
+    private fun readMonetAccentColor(): Map<String, Any?> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return mapOf("supported" to false, "accentColor" to null)
+        }
+        return try {
+            val color = getColor(android.R.color.system_accent1_500)
+            val valid = color != 0 && (color ushr 24) != 0
+            mapOf(
+                "supported" to valid,
+                "accentColor" to if (valid) color else null
+            )
+        } catch (_: Throwable) {
+            mapOf("supported" to false, "accentColor" to null)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -234,6 +256,17 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getPlatformInfo" -> result.success(platformInfo())
+                else -> result.notImplemented()
+            }
+        }
+
+        // 主题动态取色通道：Android 12+ 读取系统 Monet 强调色
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            CHANNEL_THEME
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getMonetColor" -> result.success(readMonetAccentColor())
                 else -> result.notImplemented()
             }
         }

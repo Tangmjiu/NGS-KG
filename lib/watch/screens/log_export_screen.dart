@@ -72,7 +72,7 @@ class _WatchLogExportScreenState extends State<WatchLogExportScreen> {
         Semantics(
           liveRegion: _failed,
           child: Text(
-            _failed ? '没能保存日志，请重试。' : '日志保存在手表上。分享前请检查其中的个人信息。',
+            _failed ? '导出失败，请重试' : '日志保存在手表。分享前请检查个人信息。',
             textAlign: TextAlign.center,
           ),
         ),

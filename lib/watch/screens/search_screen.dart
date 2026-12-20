@@ -247,9 +247,9 @@ class _WatchSearchScreenState extends State<WatchSearchScreen> {
           ? const WatchCatalogNotice('想听哪首歌？', icon: Icons.headphones_rounded)
           : _buildHotTerms(),
     _SearchState.editing => _buildSuggestions(),
-    _SearchState.searching => const WatchCatalogNotice('正在找歌', busy: true),
+    _SearchState.searching => const WatchCatalogNotice('正在搜索', busy: true),
     _SearchState.empty => const WatchCatalogNotice(
-      '没找到这首歌',
+      '没找到相关歌曲',
       icon: Icons.search_off_rounded,
     ),
     _SearchState.error => WatchCatalogNotice(

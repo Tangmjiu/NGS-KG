@@ -36,8 +36,18 @@ int rotaryEventCount = 0;
 /// 最近一次事件时间
 DateTime? rotaryLastEventAt;
 
+// 统一方向语义（与 wearable_rotary 及 Flutter 页面一致）：
+//   - RotaryDirection.clockwise        = 顺时针 = 列表向下滚动 = 播放页增大音量
+//   - RotaryDirection.counterClockwise = 逆时针 = 列表向上滚动 = 播放页减小音量
+// 滚轮回退通道按 AXIS_SCROLL/AXIS_VSCROLL < 0 映射为 clockwise；
+// 音量键按增减音量语义映射（VOLUME_UP -> clockwise，VOLUME_DOWN -> counterClockwise）；
+// 方向/翻页键按滚动语义映射（DOWN/RIGHT/PAGE_DOWN -> clockwise，UP/LEFT/PAGE_UP -> counterClockwise）。
+
 /// 最近一次事件来源（motion / key / hw-key / scroll）
 String rotaryLastSource = '无';
+
+/// 最近一次事件方向（clockwise / counterClockwise / 无）
+String rotaryLastDirection = '无';
 
 /// 最近一次 KeyEvent 的 keyCode（诊断用，帮用户识别表冠键值）
 int? rotaryLastKeyCode;
@@ -48,7 +58,31 @@ final rotaryStatsNotifier = ValueNotifier<int>(0);
 Stream<RotaryEvent>? _merged;
 
 /// 合并后的表冠事件流（三路来源去重后）
-Stream<RotaryEvent> get rotaryEvents => _merged ??= _merge();
+Stream<RotaryEvent> get rotaryEvents {
+  final stream = _merged ??= _merge();
+  // remove + add 幂等：确保测试框架重置 HardwareKeyboard 状态后仍能收到键盘回退事件，
+  // 同时避免重复注册同一个 handler。
+  HardwareKeyboard.instance.removeHandler(_hardwareKeyHandler);
+  HardwareKeyboard.instance.addHandler(_hardwareKeyHandler);
+  return stream;
+}
+
+/// 解析原生回退通道事件的方向；未识别值返回 null。
+@visibleForTesting
+RotaryDirection? rotaryDirectionFromFallback(String? direction) =>
+    switch (direction) {
+      'clockwise' => RotaryDirection.clockwise,
+      'counterClockwise' => RotaryDirection.counterClockwise,
+      _ => null,
+    };
+
+/// 将 Flutter 键盘按键映射为统一表冠方向；不相关按键返回 null。
+@visibleForTesting
+RotaryDirection? rotaryDirectionForKey(LogicalKeyboardKey key) {
+  if (_clockwiseKeys.contains(key)) return RotaryDirection.clockwise;
+  if (_counterKeys.contains(key)) return RotaryDirection.counterClockwise;
+  return null;
+}
 
 // ─── 去重 + 统一发射 ───
 
@@ -64,6 +98,7 @@ void _emit(RotaryEvent event, String source, {int? keyCode}) {
   rotaryEventCount++;
   rotaryLastEventAt = now;
   rotaryLastSource = source;
+  rotaryLastDirection = event.direction.name;
   if (keyCode != null) rotaryLastKeyCode = keyCode;
   rotaryStatsNotifier.value = rotaryEventCount;
   _controllerAdd?.call(event);
@@ -75,46 +110,55 @@ Stream<RotaryEvent> _merge() {
 
   // ── 来源 1：Wear OS 标准旋转事件 ──
   // wearable_rotary 内部 _parseEvent 对非标事件可能抛异常，onError 必须接住。
-  wr.rotaryEvents.listen((event) {
-    _emit(event, 'motion');
-  }, onError: (Object e) {
-    debugPrint('rotary: motion channel error (ignored): $e');
+  runZonedGuarded(() {
+    wr.rotaryEvents.listen((event) {
+      _emit(event, 'motion');
+    }, onError: (Object e) {
+      debugPrint('rotary: motion channel error (ignored): $e');
+    });
+  }, (Object e, StackTrace _) {
+    debugPrint('rotary: motion channel unavailable (ignored): $e');
   });
 
-  // ── 来源 2：KeyEvent 兼容通道（MainActivity.dispatchKeyEvent 转发）──
-  _fallbackChannel.receiveBroadcastStream().listen((dynamic event) {
-    try {
-      if (event is Map) {
-        final direction = event['direction'] as String?;
-        final keyCode = (event['keyCode'] as num?)?.toInt();
-        if (direction == 'unmapped') {
-          // 未映射按键：仅记录键值供诊断，不产生滚动
-          rotaryLastKeyCode = keyCode;
-          rotaryLastSource = 'key?';
-          rotaryStatsNotifier.value = rotaryEventCount;
-          return;
+  // ── 来源 2：KeyEvent 兼容通道（MainActivity.dispatchKeyEvent / 滚轮回退转发）──
+  // 使用 runZonedGuarded 包裹监听，避免测试/无原生通道环境抛出未捕获 MissingPluginException。
+  runZonedGuarded(() {
+    _fallbackChannel.receiveBroadcastStream().listen((dynamic event) {
+      try {
+        if (event is Map) {
+          final direction = event['direction'] as String?;
+          final keyCode = (event['keyCode'] as num?)?.toInt();
+          if (direction == 'unmapped') {
+            // 未映射按键：仅记录键值供诊断，不产生滚动
+            rotaryLastKeyCode = keyCode;
+            rotaryLastSource = 'key?';
+            rotaryLastDirection = 'unmapped';
+            rotaryStatsNotifier.value = rotaryEventCount;
+            return;
+          }
+          final rotaryDir = rotaryDirectionFromFallback(direction);
+          if (rotaryDir == null) return;
+          final magnitude = (event['magnitude'] as num?)?.toDouble();
+          _emit(
+            RotaryEvent(direction: rotaryDir, magnitude: magnitude),
+            keyCode == -1 ? 'scroll' : 'key',
+            keyCode: keyCode != null && keyCode >= 0 ? keyCode : null,
+          );
         }
-        final rotaryDir = direction == 'clockwise'
-            ? RotaryDirection.clockwise
-            : RotaryDirection.counterClockwise;
-        final magnitude = (event['magnitude'] as num?)?.toDouble();
-        _emit(
-          RotaryEvent(direction: rotaryDir, magnitude: magnitude),
-          'key',
-          keyCode: keyCode,
-        );
+      } catch (e) {
+        debugPrint('rotary: fallback parse error: $e');
       }
-    } catch (e) {
-      debugPrint('rotary: fallback parse error: $e');
-    }
-  }, onError: (Object e) {
-    debugPrint('rotary: fallback channel error (kept alive): $e');
+    }, onError: (Object e) {
+      debugPrint('rotary: fallback channel error (kept alive): $e');
+    });
+  }, (Object e, StackTrace _) {
+    debugPrint('rotary: fallback channel unavailable (ignored): $e');
   });
 
   // ── 来源 3：Flutter HardwareKeyboard ──
   // dispatchKeyEvent 只拦截音量键，其余键值走 Flutter 标准键盘链路。
   // 若来源 2 的 EventChannel 失效，此路仍可用。_emit 的 8ms 冷却防止重复。
-  HardwareKeyboard.instance.addHandler(_hardwareKeyHandler);
+  // 由 rotaryEvents getter 负责幂等注册。
 
   return controller.stream;
 }
@@ -122,29 +166,17 @@ Stream<RotaryEvent> _merge() {
 /// 全局键盘事件 → 表冠事件。返回 true 表示已消费，阻止焦点跳转。
 bool _hardwareKeyHandler(KeyEvent event) {
   if (event is! KeyDownEvent) return false;
-  final key = event.logicalKey;
-  if (_clockwiseKeys.contains(key)) {
-    _emit(
-      const RotaryEvent(direction: RotaryDirection.clockwise, magnitude: 25),
-      'hw-key',
-    );
-    return true;
-  }
-  if (_counterKeys.contains(key)) {
-    _emit(
-      const RotaryEvent(direction: RotaryDirection.counterClockwise, magnitude: 25),
-      'hw-key',
-    );
-    return true;
-  }
-  return false;
+  final direction = rotaryDirectionForKey(event.logicalKey);
+  if (direction == null) return false;
+  _emit(RotaryEvent(direction: direction, magnitude: 25), 'hw-key');
+  return true;
 }
 
 final _clockwiseKeys = <LogicalKeyboardKey>{
   LogicalKeyboardKey.arrowDown,
   LogicalKeyboardKey.arrowRight,
   LogicalKeyboardKey.pageDown,
-  LogicalKeyboardKey.audioVolumeDown,
+  LogicalKeyboardKey.audioVolumeUp,
   LogicalKeyboardKey.navigateNext,
   LogicalKeyboardKey.mediaTrackNext,
 };
@@ -152,7 +184,7 @@ final _counterKeys = <LogicalKeyboardKey>{
   LogicalKeyboardKey.arrowUp,
   LogicalKeyboardKey.arrowLeft,
   LogicalKeyboardKey.pageUp,
-  LogicalKeyboardKey.audioVolumeUp,
+  LogicalKeyboardKey.audioVolumeDown,
   LogicalKeyboardKey.navigatePrevious,
   LogicalKeyboardKey.mediaTrackPrevious,
 };

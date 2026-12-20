@@ -72,7 +72,7 @@ class _WatchLikedSongsScreenState extends State<WatchLikedSongsScreen> {
     } else if (!liked.isLoaded) {
       body = _failed
           ? WatchCatalogNotice(
-              '收藏没能加载',
+              '收藏加载失败',
               icon: Icons.cloud_off_rounded,
               action: TextButton(onPressed: _load, child: const Text('重试')),
             )

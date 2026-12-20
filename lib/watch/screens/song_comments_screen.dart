@@ -139,7 +139,7 @@ class _WatchSongCommentsScreenState extends State<WatchSongCommentsScreen> {
     final uid = context.select((AuthProvider? auth) => auth?.user?.userId);
     final root = widget._root;
     if ((widget.song.mixSongId ?? 0) <= 0) {
-      return const WatchScaffold(body: WatchCatalogNotice('这首歌暂无评论标识'));
+      return const WatchScaffold(body: WatchCatalogNotice('这首歌暂不支持评论'));
     }
     final canReply =
         root == null || (_hasId(root.id) && _hasId(root.specialChildId));
@@ -208,7 +208,7 @@ class _WatchSongCommentsScreenState extends State<WatchSongCommentsScreen> {
                 onTap: _loading ? null : () => _openComment(comment),
               );
             }
-            if (!canReply) return _notice('此评论缺少楼层标识');
+            if (!canReply) return _notice('暂不支持回复这条评论');
             if (_loading) {
               return const Center(
                 child: SizedBox.square(

@@ -159,7 +159,7 @@ class _AccountDetailsState extends State<_AccountDetails> {
           )
         else if (entitlements.isEmpty)
           const RoundListTile(
-            title: '暂无概念版权益记录',
+            title: '暂无权益记录',
             subtitle: '未开通',
             leading: Icon(Icons.workspace_premium_outlined),
           )
@@ -167,8 +167,8 @@ class _AccountDetailsState extends State<_AccountDetails> {
           for (final entitlement in entitlements) _entitlementTile(entitlement),
         if (_detailError != null)
           RoundListTile(
-            title: '资料详情加载失败',
-            subtitle: '当前显示登录时保存的资料',
+            title: '资料加载失败',
+            subtitle: '显示已保存资料，点此重试',
             leading: const Icon(Icons.info_outline_rounded),
             onTap: _load,
           ),
@@ -187,7 +187,7 @@ class _AccountDetailsState extends State<_AccountDetails> {
     final label =
         title ??
         entitlement.displayName ??
-        '未识别会员 (${type?.isNotEmpty == true ? type : '类型缺失'})';
+        '未识别会员 (${type?.isNotEmpty == true ? type : '未知类型'})';
     final expiration = entitlement.expirationText;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

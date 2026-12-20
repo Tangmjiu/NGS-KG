@@ -222,7 +222,7 @@ class _QrLoginState extends State<_QrLogin> {
       setState(() => _image = bytes);
       _schedule(key, request);
     } catch (_) {
-      if (mounted && request == _request) setState(() => _error = '没能加载二维码');
+      if (mounted && request == _request) setState(() => _error = '二维码加载失败');
     }
   }
 
@@ -250,7 +250,7 @@ class _QrLoginState extends State<_QrLogin> {
         return;
       }
       if (status == 0 || status == 4) {
-        setState(() => _error = status == 0 ? '二维码已过期' : '没能确认账号');
+        setState(() => _error = status == 0 ? '二维码已过期' : '账号确认失败');
         return;
       }
       _failedPolls = 0;
@@ -382,7 +382,7 @@ class _PhoneLoginState extends State<_PhoneLogin> {
         if (_wait == 0) timer.cancel();
       });
     } catch (_) {
-      if (mounted) setState(() => _error = '验证码没发出去，请重试');
+      if (mounted) setState(() => _error = '验证码发送失败，请重试');
     } finally {
       if (mounted) setState(() => _busy = false);
     }

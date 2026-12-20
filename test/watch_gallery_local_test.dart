@@ -15,9 +15,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ngskg_plus/models/playlist.dart';
 import 'package:ngskg_plus/models/song.dart';
 import 'package:ngskg_plus/repositories/comment_repository.dart';
 import 'package:ngskg_plus/services/download_manager_service.dart';
+import 'package:ngskg_plus/services/offline_playlist_service.dart';
+import 'package:ngskg_plus/services/playlist_download_service.dart';
 import 'package:ngskg_plus/services/song_comments_service.dart';
 import 'package:ngskg_plus/utils/navigation.dart';
 import 'package:ngskg_plus/watch/screens/downloaded_tracks_screen.dart';
@@ -33,6 +36,7 @@ import 'package:ngskg_plus/watch/screens/local_music_screen.dart';
 import 'package:ngskg_plus/watch/screens/log_export_screen.dart';
 import 'package:ngskg_plus/watch/screens/login_screen.dart';
 import 'package:ngskg_plus/watch/screens/onboarding_screen.dart';
+import 'package:ngskg_plus/watch/screens/offline_playlists_screen.dart';
 import 'package:ngskg_plus/watch/screens/player_screen.dart';
 import 'package:ngskg_plus/watch/screens/playlist_list_screen.dart';
 import 'package:ngskg_plus/watch/screens/queue_screen.dart';
@@ -40,9 +44,11 @@ import 'package:ngskg_plus/watch/screens/rank_list_screen.dart';
 import 'package:ngskg_plus/watch/screens/search_screen.dart';
 import 'package:ngskg_plus/watch/screens/settings_screen.dart';
 import 'package:ngskg_plus/watch/screens/sleep_timer_screen.dart';
+import 'package:ngskg_plus/watch/screens/theme_settings_screen.dart';
 import 'package:ngskg_plus/providers/audio_settings_provider.dart';
 import 'package:ngskg_plus/watch/theme/watch_theme.dart';
 import 'package:ngskg_plus/watch/theme/watch_theme_provider.dart';
+import 'package:ngskg_plus/watch/utils/gesture_config.dart';
 import 'package:ngskg_plus/watch/widgets/mini_player.dart';
 import 'package:ngskg_plus/watch/widgets/watch_quick_panel.dart';
 import 'package:ngskg_plus/watch/widgets/watch_transport_face.dart';
@@ -60,6 +66,25 @@ class _Documents extends PathProviderPlatform {
   final Directory directory;
   @override
   Future<String> getApplicationDocumentsPath() async => directory.path;
+}
+
+class _BlockingGalleryDownloads extends DownloadManagerService {
+  _BlockingGalleryDownloads(super.music, {super.documents});
+  final gate = Completer<void>();
+
+  @override
+  Future<void> load({bool refresh = false}) async {}
+
+  @override
+  Future<List<DownloadVariant>> variantsFor(Song song) async => [
+    DownloadVariant('128', song.hash ?? '', 1000),
+  ];
+
+  @override
+  Future<DownloadedTrack> save(Song song, DownloadVariant variant) async {
+    await gate.future;
+    throw const FormatException('fixture-stop');
+  }
 }
 
 class _Gallery {
@@ -92,6 +117,7 @@ class _Gallery {
       },
     );
     channel('flutter.wearable_rotary.channel', (_) async => null);
+    channel('com.mjiutang.ngskg/rotary_fallback', (_) async => null);
   }
 
   Future<void> open(Widget page) async {
@@ -102,21 +128,24 @@ class _Gallery {
     }
     await tester.pumpWidget(
       data.wrap(
-        MaterialApp(
-          key: UniqueKey(),
-          navigatorKey: navKey,
-          debugShowCheckedModeBanner: false,
-          theme: buildWatchTheme(WatchThemeProvider().colorSeed),
-          builder: (_, child) => WatchShape(
-            builder: (_, _, _) => RepaintBoundary(
-              key: boundary,
-              child: ColoredBox(
-                color: Colors.black,
-                child: ClipOval(child: child),
+        ChangeNotifierProvider<WatchThemeProvider>(
+          create: (_) => WatchThemeProvider(),
+          child: MaterialApp(
+            key: UniqueKey(),
+            navigatorKey: navKey,
+            debugShowCheckedModeBanner: false,
+            theme: buildWatchTheme(WatchThemeProvider().colorSeed),
+            builder: (_, child) => WatchShape(
+              builder: (_, _, _) => RepaintBoundary(
+                key: boundary,
+                child: ColoredBox(
+                  color: Colors.black,
+                  child: ClipOval(child: child),
+                ),
               ),
             ),
+            home: page,
           ),
-          home: page,
         ),
       ),
     );
@@ -404,7 +433,7 @@ void main() {
       await g.tap(find.text('重试'));
       music.pendingRankSongs!.complete([]);
       await g.frames();
-      await g.shot('rank-tracks-empty', find.text('这个榜单里还没有歌'));
+      await g.shot('rank-tracks-empty', find.text('榜单里没有歌'));
 
       music.pendingFm = Completer();
       g.data.player.playlist = [];
@@ -445,9 +474,9 @@ void main() {
       await g.shot('local-empty-library', find.text('手表里还没有音乐'));
       g.data.local.isScanning = true;
       await g.open(const WatchLocalMusicScreen());
-      await g.tester.scrollUntilVisible(find.text('正在扫描手表'), 44);
+      await g.tester.scrollUntilVisible(find.text('正在扫描'), 44);
       await g.frames();
-      await g.shot('local-scanning', find.text('正在扫描手表'));
+      await g.shot('local-scanning', find.text('正在扫描'));
       g.data.likes.likedSongs.clear();
       await g.open(const WatchLikedSongsScreen());
       await g.shot('liked-empty', find.text('还没有收藏歌曲'));
@@ -479,7 +508,7 @@ void main() {
       await g.shot('search-loading', find.byType(CircularProgressIndicator));
       g.data.music.pendingSearch!.complete([]);
       await g.frames();
-      await g.shot('search-empty', find.text('没找到这首歌'));
+      await g.shot('search-empty', find.text('没找到相关歌曲'));
       await search('断线');
       await g.shot('search-error', find.text('重试'));
       await g.tester.enterText(input, '夜');
@@ -493,15 +522,108 @@ void main() {
       expect(g.data.player.playlist.length, 2);
     });
 
-    scenario('睡眠定时的档位、倒计时和取消', (g) async {
+    scenario('睡眠定时的选档、开始、倒计时和取消', (g) async {
       await g.open(const WatchSleepTimerScreen());
       await g.shot('sleep-timer-presets', find.text('30 分钟'));
       await g.tap(find.text('30 分钟'));
+      await g.shot('sleep-timer-selected', find.text('已选 30 分钟'));
+      await g.tap(find.text('开始'));
       expect(g.data.player.sleepTimerDuration, const Duration(minutes: 30));
       await g.shot('sleep-timer-active', find.text('取消定时'));
       await g.tap(find.text('取消定时'));
       expect(g.data.player.sleepTimerDuration, isNull);
       expect(find.text('30 分钟'), findsOneWidget);
+      await g.tap(find.text('播完这首'));
+      await g.shot('sleep-timer-after-song', find.text('这首结束后暂停'));
+      await g.tap(find.text('取消定时'));
+      expect(find.text('播完列表'), findsOneWidget);
+    });
+
+    scenario('离线歌单详情、榜单下载三态、主题与音量页', (g) async {
+      await GestureConfig.instance.setScreenShape(ScreenShapeMode.round);
+      await g.tester.runAsync(() async {
+        await g.data.offline.register(
+          const Playlist(id: 501, name: '离线测试', trackCount: 2),
+          const [
+            Song(id: 1, name: '星光', artists: ['小夜'], hash: 'off1'),
+            Song(id: 2, name: '微风', artists: ['山川'], hash: 'off2'),
+          ],
+        );
+      });
+      await g.open(const WatchOfflinePlaylistSongsScreen(playlistKey: 'id_501'));
+      await g.shot('offline-playlist-detail', find.byTooltip('播放全部'));
+
+      // 榜单详情：空闲状态
+      await g.open(const WatchRankSongsScreen(rank: galleryRank));
+      await g.shot('rank-download-idle', find.byTooltip('下载全部'));
+
+      // 榜单详情：当前下载 & 当前下载 + 排队
+      final dir = Directory.systemTemp.createTempSync('watch-gallery-batch-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final blocking = _BlockingGalleryDownloads(
+        g.data.music,
+        documents: () async => dir,
+      );
+      final offline = OfflinePlaylistService(blocking);
+      final batch = PlaylistDownloadService(blocking, offline);
+      try {
+        const batchSongs = [
+          Song(id: 1, name: '星光', artists: ['小夜'], hash: 'h1'),
+          Song(id: 2, name: '微风', artists: ['山川'], hash: 'h2'),
+        ];
+        unawaited(
+          batch.start(
+            batchSongs,
+            '128',
+            playlist: const Playlist(id: 1, name: '榜单A', trackCount: 2),
+          ),
+        );
+        await g.open(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<DownloadManagerService>.value(
+                value: blocking,
+              ),
+              ChangeNotifierProvider<OfflinePlaylistService>.value(
+                value: offline,
+              ),
+              ChangeNotifierProvider<PlaylistDownloadService>.value(
+                value: batch,
+              ),
+            ],
+            child: const WatchRankSongsScreen(rank: galleryRank),
+          ),
+        );
+        await g.shot('rank-download-running', find.byTooltip('停止当前歌单'));
+        unawaited(
+          batch.start(
+            batchSongs,
+            '128',
+            playlist: const Playlist(id: 2, name: '榜单B', trackCount: 2),
+          ),
+        );
+        await g.frames();
+        await g.shot('rank-download-running-queued', find.text('排队 1'));
+      } finally {
+        blocking.gate.complete();
+        await g.frames();
+        batch.dispose();
+        offline.dispose();
+        blocking.dispose();
+      }
+
+      // 主题设置页
+      await g.open(const WatchThemeSettingsScreen());
+      await g.shot('theme-settings', find.text('莫奈取色'));
+
+      // 播放器页与音量页
+      await g.open(const WatchPlayerScreen());
+      await g.shot('player', find.byType(WatchTransportFace));
+      await g.tap(find.byTooltip('更多操作'));
+      await g.tester.scrollUntilVisible(find.text('音量'), 60);
+      await g.frames();
+      await g.tap(find.text('音量'));
+      await g.shot('volume-page', find.byType(Slider));
     });
 
     scenario('私人 FM 队列与换歌', (g) async {

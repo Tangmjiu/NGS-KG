@@ -15,6 +15,8 @@ import 'audio_output_screen.dart';
 import 'gesture_settings_screen.dart';
 import 'log_export_screen.dart';
 import 'login_screen.dart';
+import 'theme_settings_screen.dart';
+import '../theme/watch_theme_provider.dart';
 
 class WatchSettingsScreen extends StatefulWidget {
   const WatchSettingsScreen({super.key});
@@ -57,7 +59,7 @@ class _WatchSettingsScreenState extends State<WatchSettingsScreen> {
 
   Future<void> _clear() async {
     if (_clearing) return;
-    final ok = await _confirm(context, '清除音频缓存？', '缓存的音频将从手表移除。');
+    final ok = await _confirm(context, '清除音频缓存？', '将删除手表上缓存的音频。');
     if (!mounted || !ok || ModalRoute.of(context)?.isCurrent != true) return;
     setState(() => _clearing = true);
     try {
@@ -132,7 +134,7 @@ class _WatchSettingsScreenState extends State<WatchSettingsScreen> {
         ),
         RoundListTile(
           title: '边听边下',
-          subtitle: audio.listenWhileDownload ? '播放时自动下载到手表' : '已关闭',
+          subtitle: audio.listenWhileDownload ? '播放时自动下载' : '已关闭',
           leading: const Icon(Icons.download_for_offline_outlined),
           trailing: Switch(
             value: audio.listenWhileDownload,
@@ -154,14 +156,26 @@ class _WatchSettingsScreenState extends State<WatchSettingsScreen> {
           onTap: () => _open(const WatchAudioOutputScreen()),
         ),
         RoundListTile(
+          title: '主题',
+          subtitle: context.select(
+            (WatchThemeProvider t) => t.useMonet
+                ? (t.monetSupported ? '莫奈取色' : '莫奈取色（系统不支持）')
+                : (t.accentKey == 'custom'
+                      ? '自定义色'
+                      : (WatchThemeProvider.presetLabels[t.accentKey] ?? '天蓝')),
+          ),
+          leading: const Icon(Icons.palette_outlined),
+          onTap: () => _open(const WatchThemeSettingsScreen()),
+        ),
+        RoundListTile(
           title: '手势与输入',
-          subtitle: '圆屏 / 表冠手动指定',
+          subtitle: '圆屏 / 表冠设置',
           leading: const Icon(Icons.touch_app_rounded),
           onTap: () => _open(const WatchGestureSettingsScreen()),
         ),
         RoundListTile(
-          title: '存储空间占用',
-          subtitle: '已下载 $_storage · 点击查看明细',
+          title: '存储空间',
+          subtitle: '已下载 $_storage',
           leading: const Icon(Icons.storage_rounded),
           onTap: () => _open(const WatchStorageScreen()),
         ),
@@ -222,7 +236,7 @@ Future<bool> _confirm(BuildContext context, String title, String reason) async {
 }
 
 Future<void> confirmWatchLogout(BuildContext context) async {
-  final ok = await _confirm(context, '退出登录？', '下次收藏歌曲时需要重新登录。');
+  final ok = await _confirm(context, '退出登录？', '收藏歌曲前需重新登录。');
   if (ok && context.mounted && ModalRoute.of(context)?.isCurrent == true) {
     context.read<AuthProvider>().logout();
   }
@@ -379,7 +393,7 @@ class _WatchStorageScreenState extends State<WatchStorageScreen> {
     final theme = Theme.of(context);
     final total = _downloaded + _cache;
     return WatchFlowPage(
-      title: '存储空间占用',
+      title: '存储空间',
       children: [
         Center(
           child: Text(
@@ -392,7 +406,7 @@ class _WatchStorageScreenState extends State<WatchStorageScreen> {
         ),
         Center(
           child: Text(
-            '应用数据总占用',
+            '合计占用',
             style: theme.textTheme.labelSmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
@@ -412,8 +426,7 @@ class _WatchStorageScreenState extends State<WatchStorageScreen> {
         const SizedBox(height: 4),
         Center(
           child: Text(
-            '占用来自离线歌曲与播放时产生的缓存，'
-            '可在「清除音频缓存」中释放播放缓存。',
+            '可在「清除音频缓存」中释放缓存。',
             textAlign: TextAlign.center,
             style: theme.textTheme.labelSmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,

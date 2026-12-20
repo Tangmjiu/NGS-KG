@@ -62,6 +62,24 @@ class GalleryPlayer extends Fake
   Duration get duration => const Duration(seconds: 176);
   @override
   double get progress => 0.25;
+  @override
+  double currentSpeed = 1.0;
+  @override
+  double volume = 0.5;
+  @override
+  void setVolume(double value) {
+    volume = value.clamp(0.0, 1.0);
+    notifyListeners();
+  }
+  @override
+  void setSpeed(double speed) {
+    currentSpeed = speed;
+    notifyListeners();
+  }
+  @override
+  String get resolvedQualityLabel => '标准';
+  @override
+  bool get isLoading => false;
 
   @override
   Future<void> playIndex(int index) async {

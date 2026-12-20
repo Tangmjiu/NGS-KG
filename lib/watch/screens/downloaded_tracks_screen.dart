@@ -53,9 +53,9 @@ class _WatchDownloadManagementScreenState
       if (mounted) setState(() => _message = '已下载到手表');
     } catch (e) {
       final reason = switch (e) {
-        FormatException() => '文件校验未通过，可换音质重试',
-        FileSystemException() => '存储冲突，请重试',
-        StateError() => '正在下载其他歌曲，稍后再试',
+        FormatException() => '校验未通过，换音质再试',
+        FileSystemException() => '写入冲突，请重试',
+        StateError() => '其他歌曲正在下载',
         _ => '网络异常，请重试',
       };
       if (mounted) setState(() => _message = '下载失败：$reason');
@@ -115,7 +115,7 @@ class _WatchDownloadManagementScreenState
                 onTap: () => setState(() => _variants = _load()),
               )
             else if (options.isEmpty)
-              const Text('没有可确认的下载音质。', textAlign: TextAlign.center)
+              const Text('暂无可用下载音质', textAlign: TextAlign.center)
             else
               for (final variant in options)
                 RoundListTile(
@@ -185,7 +185,7 @@ class _WatchDownloadedTrackScreenState
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 6),
-        if (_failed) const Text('没能删除，请重试。', textAlign: TextAlign.center),
+        if (_failed) const Text('删除失败，请重试', textAlign: TextAlign.center),
         if (!track.hasCover || !track.hasLyrics)
           RoundListTile(
             title: '补封面和歌词',

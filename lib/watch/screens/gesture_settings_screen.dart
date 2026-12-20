@@ -24,7 +24,7 @@ class WatchGestureSettingsScreen extends StatelessWidget {
         RoundListTile(
           title: '屏幕形状',
           subtitle: switch (config.screenShape) {
-            ScreenShapeMode.auto => '自动（回退圆屏）',
+            ScreenShapeMode.auto => '自动（默认圆屏）',
             ScreenShapeMode.round => '圆屏',
             ScreenShapeMode.square => '方屏',
           },
@@ -34,7 +34,7 @@ class WatchGestureSettingsScreen extends StatelessWidget {
         RoundListTile(
           title: '表冠按键',
           subtitle: switch (config.crownMapping) {
-            CrownKeyMapping.auto => '自动（音量+方向键）',
+            CrownKeyMapping.auto => '自动（音量 + 方向键）',
             CrownKeyMapping.volume => '音量键',
             CrownKeyMapping.dpad => '方向键',
             CrownKeyMapping.off => '仅原生旋转',
@@ -46,10 +46,10 @@ class WatchGestureSettingsScreen extends StatelessWidget {
           title: '平台模式',
           subtitle: switch (config.platformMode) {
             PlatformMode.auto => config.platformDetected
-                ? '自动（检测到 ${config.isWearOs ? "Wear OS" : "AOSP"}）'
-                : '自动（未检测到，按 AOSP）',
-            PlatformMode.wearOs => 'Wear OS（严格守卫）',
-            PlatformMode.aosp => 'AOSP 定制手表（兼容）',
+                ? '自动（${config.isWearOs ? "Wear OS" : "AOSP"}）'
+                : '自动（按 AOSP）',
+            PlatformMode.wearOs => 'Wear OS',
+            PlatformMode.aosp => 'AOSP 手表',
           },
           leading: const Icon(Icons.devices_rounded),
           onTap: () => _pickPlatform(context, config),
@@ -68,8 +68,8 @@ class WatchGestureSettingsScreen extends StatelessWidget {
       title: '平台模式',
       options: const {
         PlatformMode.auto: '自动检测',
-        PlatformMode.wearOs: 'Wear OS（严格守卫）',
-        PlatformMode.aosp: 'AOSP 定制手表（兼容）',
+        PlatformMode.wearOs: 'Wear OS',
+        PlatformMode.aosp: 'AOSP 手表',
       },
       current: config.platformMode,
     );
@@ -81,7 +81,7 @@ class WatchGestureSettingsScreen extends StatelessWidget {
       context,
       title: '屏幕形状',
       options: const {
-        ScreenShapeMode.auto: '自动（回退圆屏）',
+        ScreenShapeMode.auto: '自动（默认圆屏）',
         ScreenShapeMode.round: '圆屏',
         ScreenShapeMode.square: '方屏',
       },
@@ -95,7 +95,7 @@ class WatchGestureSettingsScreen extends StatelessWidget {
       context,
       title: '表冠按键',
       options: const {
-        CrownKeyMapping.auto: '自动（音量+方向键）',
+        CrownKeyMapping.auto: '自动（音量 + 方向键）',
         CrownKeyMapping.volume: '音量键',
         CrownKeyMapping.dpad: '方向键',
         CrownKeyMapping.off: '仅原生旋转',
@@ -175,13 +175,13 @@ class _RotaryDiagnosticsState extends State<_RotaryDiagnostics> {
                 style: theme.textTheme.labelMedium
                     ?.copyWith(fontWeight: FontWeight.w700)),
             const SizedBox(height: 6),
-            Text('表冠事件：$count 次（转一下表冠看是否增长）',
+            Text('表冠事件：$count 次', style: theme.textTheme.bodySmall),
+            Text('来源：$rotaryLastSource · 方向：$rotaryLastDirection · $ago',
                 style: theme.textTheme.bodySmall),
-            Text('来源：$rotaryLastSource · $ago', style: theme.textTheme.bodySmall),
             if (keyCode != null)
               Text(
                 rotaryLastSource == 'key?'
-                    ? '未映射键值：$keyCode — 表冠发了这个键但未匹配映射，请反馈此值'
+                    ? '未映射键值：$keyCode（反馈时附上）'
                     : '最近键值：$keyCode',
                 style: theme.textTheme.bodySmall,
               ),

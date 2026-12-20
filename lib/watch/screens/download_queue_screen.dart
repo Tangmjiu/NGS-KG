@@ -44,21 +44,21 @@ class WatchDownloadQueueScreen extends StatelessWidget {
         : managerActive
         ? null
         : batch.total > 0
-        ? '最近一次 ${batch.done}/${batch.total}'
-        : '暂无下载任务';
+        ? '上次 ${batch.done}/${batch.total}'
+        : '无任务';
     return WatchScaffold(
       body: Column(
         children: [
           WatchCatalogTitle(
             '正在下载',
             caption: queuedNames.isNotEmpty
-                ? '$caption · 排队 ${queuedNames.length} 单'
+                ? '${caption == null ? '' : '$caption · '}排队 ${queuedNames.length} 单'
                 : caption,
           ),
           Expanded(
             child: rowCount == 0
                 ? const WatchCatalogNotice(
-                    '当前没有下载任务',
+                    '没有下载任务',
                     icon: Icons.download_rounded,
                   )
                 : WatchScrollList(
@@ -98,13 +98,13 @@ class WatchDownloadQueueScreen extends StatelessWidget {
         if (manager.isBusy) {
           return _ActiveCard(
             title: manager.activeTitle ?? '正在下载…',
-            detail: manager.isAttaching ? '正在保存封面和歌词' : '正在下载',
+            detail: manager.isAttaching ? '正在保存封面和歌词' : '下载中',
             progress: manager.progress,
           );
         }
         return _ActiveCard(
           title: batch.currentSong?.name ?? '正在准备…',
-          detail: '正在获取下载地址',
+          detail: '获取下载地址',
           progress: null,
         );
       }
@@ -177,14 +177,18 @@ class WatchDownloadQueueScreen extends StatelessWidget {
       return Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Text(
-            '排队歌单 · ${names.length} 个',
-            style: Theme.of(context).textTheme.labelLarge?.copyWith(
-              color: Theme.of(context).colorScheme.primary,
+          Flexible(
+            child: Text(
+              '排队歌单 · ${names.length} 个',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: Theme.of(context).colorScheme.primary,
+              ),
             ),
           ),
           IconButton(
-            tooltip: '清空排队歌单',
+            tooltip: '清空排队',
             icon: const Icon(Icons.playlist_remove_rounded, size: 20),
             onPressed: batch.cancelQueued,
           ),

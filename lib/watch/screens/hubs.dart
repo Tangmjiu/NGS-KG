@@ -258,7 +258,7 @@ class LibraryHubPage extends StatelessWidget {
           ? '正在下载 ${manager.activeTitle}'
           : '正在下载';
     } else {
-      subtitle = '暂无下载任务';
+      subtitle = '无任务';
     }
     return _Menu('音乐库', [
       const _Link('歌单', Icons.library_music_rounded, WatchPlaylistListScreen()),

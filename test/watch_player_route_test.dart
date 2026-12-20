@@ -117,6 +117,7 @@ void main() {
 
     const wear = MethodChannel('wear');
     const rotary = MethodChannel('flutter.wearable_rotary.channel');
+    const rotaryFallback = MethodChannel('com.mjiutang.ngskg/rotary_fallback');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
       wear,
@@ -127,9 +128,11 @@ void main() {
       },
     );
     messenger.setMockMethodCallHandler(rotary, (_) async => null);
+    messenger.setMockMethodCallHandler(rotaryFallback, (_) async => null);
     addTearDown(() {
       messenger.setMockMethodCallHandler(wear, null);
       messenger.setMockMethodCallHandler(rotary, null);
+      messenger.setMockMethodCallHandler(rotaryFallback, null);
     });
 
     final player = _Player();

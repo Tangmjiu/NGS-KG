@@ -298,7 +298,7 @@ class _WatchPlaylistSongsScreenState extends State<WatchPlaylistSongsScreen> {
                 ? const WatchCatalogNotice('正在读取歌曲', busy: true)
                 : songs == null
                 ? WatchCatalogNotice(
-                    '歌单没能加载',
+                    '歌单加载失败',
                     icon: Icons.cloud_off_rounded,
                     action: TextButton(
                       onPressed: _load,
@@ -307,7 +307,7 @@ class _WatchPlaylistSongsScreenState extends State<WatchPlaylistSongsScreen> {
                   )
                 : songs.isEmpty
                 ? const WatchCatalogNotice(
-                    '歌单里还没有歌',
+                    '歌单里没有歌',
                     icon: Icons.queue_music_rounded,
                   )
                 : WatchScrollList(

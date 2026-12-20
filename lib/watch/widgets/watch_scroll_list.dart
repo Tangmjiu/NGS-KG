@@ -313,7 +313,15 @@ class WatchCatalogNotice extends StatelessWidget {
       builder: (_, constraints) => SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: constraints.maxHeight),
+          // 必须同时约束宽度：SingleChildScrollView 不会水平居中 child，
+          // 只给 minHeight 时 Column 会收缩到最宽子项（通常是一个按钮），
+          // 整个空态/错误态就贴在最左边，圆屏上看起来偏到侧面。
+          constraints: BoxConstraints(
+            minHeight: constraints.maxHeight,
+            minWidth: constraints.maxWidth.isFinite
+                ? constraints.maxWidth
+                : 0,
+          ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
