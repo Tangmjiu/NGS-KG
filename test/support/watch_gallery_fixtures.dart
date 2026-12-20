@@ -25,6 +25,7 @@ import 'package:ngskg_plus/services/download_manager_service.dart';
 import 'package:ngskg_plus/services/music_service.dart';
 import 'package:ngskg_plus/services/offline_playlist_service.dart';
 import 'package:ngskg_plus/services/playlist_download_service.dart';
+import 'package:ngskg_plus/watch/services/watch_update_service.dart';
 import 'package:provider/provider.dart';
 
 // All media, accounts and file names here are synthetic. No URL is supplied:
@@ -428,6 +429,9 @@ class GalleryFixtures {
       ChangeNotifierProvider<OfflinePlaylistService>.value(value: offline),
       ChangeNotifierProvider<PlaylistDownloadService>.value(
         value: playlistDownload,
+      ),
+      ChangeNotifierProvider<WatchUpdateService>(
+        create: (_) => WatchUpdateService(currentVersion: '1.6.0'),
       ),
     ],
     child: child,

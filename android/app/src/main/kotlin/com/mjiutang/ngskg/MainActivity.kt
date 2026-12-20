@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
@@ -170,6 +171,7 @@ class MainActivity : FlutterActivity() {
     private val CHANNEL_AUDIO_ROUTE_EVENTS = "com.mjiutang.ngskg/audio_route_events"
     private val CHANNEL_LOG_EXPORT = "com.mjiutang.ngskg/log_export"
     private val CHANNEL_THEME = "com.mjiutang.ngskg/theme"
+    private val CHANNEL_UPDATE = "com.mjiutang.ngskg/update"
 
     private var playbackService: PlaybackService? = null
     private var callbackChannel: BasicMessageChannel<String>? = null
@@ -267,6 +269,30 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getMonetColor" -> result.success(readMonetAccentColor())
+                else -> result.notImplemented()
+            }
+        }
+
+        // 更新页面：打开 GitHub Release / APK 下载地址
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            CHANNEL_UPDATE
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "openUrl" -> {
+                    val value = call.arguments as? String
+                    val uri = value?.let { Uri.parse(it) }
+                    if (uri == null || (uri.scheme != "https" && uri.scheme != "http")) {
+                        result.error("INVALID_URL", "Invalid update URL", null)
+                    } else {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            result.success(null)
+                        } catch (_: Exception) {
+                            result.error("OPEN_FAILED", "Could not open update URL", null)
+                        }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

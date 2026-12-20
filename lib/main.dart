@@ -32,6 +32,7 @@ import 'utils/navigation.dart';
 
 import 'watch/app.dart';
 import 'watch/theme/watch_theme_provider.dart';
+import 'watch/services/watch_update_service.dart';
 import 'watch/utils/gesture_config.dart';
 
 Future<void> main() async {
@@ -88,6 +89,8 @@ Future<void> main() async {
   final authService = AuthService();
   final audioSettings = AudioSettingsProvider()..init();
   final watchThemeProvider = WatchThemeProvider()..init();
+  final watchUpdateService = WatchUpdateService();
+  unawaited(watchUpdateService.init().then((_) => watchUpdateService.check()));
   // 手势/输入配置（屏幕形状、表冠按键映射的手动指定）
   await GestureConfig.instance.load();
   // 平台检测（Wear OS / AOSP 定制手表），失败静默兜底 AOSP
@@ -126,6 +129,7 @@ Future<void> main() async {
         Provider<AuthService>.value(value: authService),
         ChangeNotifierProvider.value(value: audioSettings),
         ChangeNotifierProvider.value(value: watchThemeProvider),
+        ChangeNotifierProvider.value(value: watchUpdateService),
         ChangeNotifierProvider.value(value: GestureConfig.instance),
         ChangeNotifierProvider.value(value: authProvider),
         ChangeNotifierProvider(

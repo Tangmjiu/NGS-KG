@@ -16,6 +16,8 @@ import 'gesture_settings_screen.dart';
 import 'log_export_screen.dart';
 import 'login_screen.dart';
 import 'theme_settings_screen.dart';
+import 'update_settings_screen.dart';
+import '../services/watch_update_service.dart';
 import '../theme/watch_theme_provider.dart';
 
 class WatchSettingsScreen extends StatefulWidget {
@@ -140,8 +142,7 @@ class _WatchSettingsScreenState extends State<WatchSettingsScreen> {
             value: audio.listenWhileDownload,
             onChanged: (value) => audio.setListenWhileDownload(value),
           ),
-          onTap: () =>
-              audio.setListenWhileDownload(!audio.listenWhileDownload),
+          onTap: () => audio.setListenWhileDownload(!audio.listenWhileDownload),
         ),
         if (audio.listenWhileDownload)
           RoundListTile(
@@ -166,6 +167,16 @@ class _WatchSettingsScreenState extends State<WatchSettingsScreen> {
           ),
           leading: const Icon(Icons.palette_outlined),
           onTap: () => _open(const WatchThemeSettingsScreen()),
+        ),
+        RoundListTile(
+          title: '更新',
+          subtitle: context.select(
+            (WatchUpdateService update) => update.latest != null
+                ? '发现 ${update.latest!.tagName}'
+                : update.channelSummary,
+          ),
+          leading: const Icon(Icons.system_update_rounded),
+          onTap: () => _open(const WatchUpdateSettingsScreen()),
         ),
         RoundListTile(
           title: '手势与输入',
